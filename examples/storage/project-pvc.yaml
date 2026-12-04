@@ -1,0 +1,18 @@
+# Operator template: replace every YOUR_* value before applying.
+# This claim must not be owned by a host Job, Deployment or Workflow.
+# Confirm the CephFS storage class and available quota with the operator.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: YOUR_PROJECT_WORKSPACE_CLAIM
+  namespace: YOUR_ATLAS_NAMESPACE
+  labels:
+    dhcore/project: YOUR_ATLAS_PROJECT
+spec:
+  accessModes:
+    - ReadWriteMany
+  volumeMode: Filesystem
+  storageClassName: YOUR_CEPHFS_STORAGE_CLASS
+  resources:
+    requests:
+      storage: YOUR_APPROVED_STORAGE_REQUEST

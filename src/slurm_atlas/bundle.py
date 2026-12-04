@@ -37,7 +37,11 @@ with tempfile.TemporaryDirectory(prefix="atlas-code-") as temporary:
         exit_code = step(sys.argv[2:])
     else:
         configuration = json.loads(base64.b64decode({settings!r}))
-        exit_code = run(configuration)
+        if configuration.get("role") == "host":
+            from slurm_atlas.remote_runtime import serve
+            exit_code = serve(configuration)
+        else:
+            exit_code = run(configuration)
 
 raise SystemExit(exit_code)
 '''

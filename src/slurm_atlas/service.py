@@ -180,20 +180,54 @@ class Service:
         workspace = self.selected_workspace(create=True)
         key = identity()
         config = self.config
-        mapping = resolve(
-            request,
-            self.core.profiles(),
-            config.get("preferences", []),
-            config.get("gpu_types", {}),
+        saved_workspace = self.catalogue.read()["workspaces"][workspace]
+        storage = saved_workspace.get("storage")
+        if storage and storage.get("kind") == "shared" and not storage.get("verified"):
+            raise AtlasError(
+                "Shared workspace storage must be verified by a connected host before submission"
+            )
+        if storage and storage.get("owner_run"):
+            from .session_storage import require_volume
+
+            require_volume(self.core, config["project"], storage)
+        root = (
+            storage["root"]
+            if storage and storage.get("kind") == "shared"
+            else saved_workspace.get("root", "/workspace")
         )
+        cwd = root
+        if storage and storage.get("kind") == "shared" and config.get("remote_host"):
+            from .shared_workspace import execution_directory
+
+            cwd = execution_directory(root, Path.cwd())
+        from .selection import select
+
+        mapping = select(request, self.core, config)
         for pattern in [request.output, request.error]:
             if pattern:
-                output_path(pattern, key, config.get("root", "/workspace"))
+                output_path(pattern, key, root)
 
         owner = authenticated_username(self.core)
 
         def intent(s):
             w = s["workspaces"][workspace]
+            if (w.get("storage") or {}).get("kind") == "shared" and not w[
+                "storage"
+            ].get("verified"):
+                raise AtlasError(
+                    "Shared workspace admission is closed; reconnect its host before submitting"
+                )
+            if any(
+                host.get("workspace") == workspace
+                and (
+                    host.get("state") == "DRAINING"
+                    or (host.get("cancel") and host.get("state") not in TERMINAL)
+                )
+                for host in s.get("hosts", {}).values()
+            ):
+                raise AtlasError(
+                    "Workspace host is draining; new jobs are blocked until shutdown completes"
+                )
             if self.catalogue.manifest(w["head"])["conflicts"]:
                 raise AtlasError("WORKSPACE_CONFLICT: resolve before submission")
             image = s["images"][w["image"]]
@@ -215,12 +249,17 @@ class Service:
                 "cancel": False,
                 "signals": [],
                 "execution_started": False,
-                "root": w.get("root", "/workspace"),
+                "root": root,
+                "cwd": cwd,
+                "storage": storage,
+                "profile": mapping["profile"],
+                "selection": mapping.get("selection"),
                 "output_paths": destinations(
                     request.to_dict(),
                     key,
-                    w.get("root", "/workspace"),
+                    root,
                     script is not None,
+                    str(Path(cwd).resolve().relative_to(Path(root).resolve())),
                 ),
             }
             s["jobs"][key] = job
@@ -246,6 +285,11 @@ class Service:
                 mapping["profile"],
                 mapping["resources"],
                 runtime["root"],
+                **(
+                    {"shared_claim": storage["claim"]}
+                    if storage and storage.get("kind") == "shared"
+                    else {}
+                ),
             )
         except Exception as exc:
             error_type = type(exc).__name__
@@ -499,6 +543,10 @@ class Service:
     def workspace_operation(self, action, name, image=None, destination=None):
         self.reconcile()
         source = self.catalogue.workspace(name, self.config["image"])
+        if self.catalogue.read()["workspaces"][source].get("storage"):
+            raise AtlasError(
+                "Shared workspace lifecycle must be managed with its host; artifact copy/move/delete is disabled"
+            )
 
         def op(s):
             w = s["workspaces"][source]

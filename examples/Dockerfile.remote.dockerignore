@@ -1,0 +1,10 @@
+# Allow only the package build inputs; never upload credentials/agent state.
+**
+!pyproject.toml
+!README.md
+!LICENSE
+!src/
+!src/**
+src/**/__pycache__/
+src/**/*.pyc
+src/*.egg-info/

@@ -380,14 +380,32 @@ class Catalogue:
             self.change(ready)
         return key
 
-    def publish(self, workspace, writer, baseline, local):
+    def publish(self, workspace, writer, baseline, local, *, expected_head=Ellipsis):
         # Build immutable candidate inside each re-evaluation; CAS losers become harmless orphans.
         def op(s):
             ref = self.require_writer(s, writer)
             if ref["workspace"] != workspace:
                 raise AtlasError("Writer/workspace mismatch")
             w = s["workspaces"][workspace]
+            if (
+                expected_head is not Ellipsis
+                and w.get("active_host")
+                and writer != "host-" + w["active_host"]
+            ):
+                raise AtlasError("Backup host was replaced; refusing stale publication")
+            if expected_head is not Ellipsis and w["head"] != expected_head:
+                raise AtlasError(
+                    "Shared backup head changed externally; volume files were retained"
+                )
             current = self.manifest(w["head"])
+            if expected_head is not Ellipsis and (
+                current["conflicts"]
+                or baseline != current["files"]
+                or conflicts_with_tree(local)
+            ):
+                raise AtlasError(
+                    "Shared backup tree changed or is incomplete; previous checkpoint retained"
+                )
             files, conflicts = merge(
                 baseline,
                 local,

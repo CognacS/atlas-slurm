@@ -13,7 +13,7 @@ from .file_commands import file_operation
 from .job_io import follow
 from .inspection import inspect_jobs, resource_info, job_action
 from .errors import AtlasError
-from .script import option_parser, parse_request, Request
+from .script import option_parser, parse_request, Request, quantity
 from .service import Service
 from .lifecycle import image_handler, workspace_handler
 
@@ -271,6 +271,62 @@ def parser():
         action="store_true",
         help="Request native stop; unsaved workspace changes may be lost",
     )
+    storage = sub.add_parser(
+        "storage", help="Register an independent project RWX volume"
+    )
+    storage.add_argument("action", choices=["show", "use"])
+    storage.add_argument("claim", nargs="?")
+    storage.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    for session_kind in ("host", "vscode"):
+        q = sub.add_parser(
+            session_kind, help="Remote SSH login host / tunneled browser editor"
+        )
+        q.add_argument(
+            "action",
+            choices=[
+                "start",
+                "list",
+                "status",
+                "connect",
+                "editor",
+                "stop",
+                "doctor",
+                "backup",
+                "ssh-config",
+                "release-volume",
+            ],
+        )
+        q.add_argument("name", nargs="?")
+        q.add_argument(
+            "--claim", help="Existing independently retained ReadWriteMany claim"
+        )
+        q.add_argument(
+            "--server-image", help="Built SSH/editor server image in this project"
+        )
+        q.add_argument(
+            "--identity", help="Existing local SSH private key with matching .pub file"
+        )
+        q.add_argument(
+            "--session-volume",
+            type=quantity,
+            help="Create workflow-held RWX storage of this size, backed up to S3",
+        )
+        q.add_argument("--with-vscode", action="store_true")
+        q.add_argument(
+            "--force",
+            action="store_true",
+            help="Force native host stop; retain volume and independent jobs",
+        )
+        q.add_argument("--cpus", type=int, default=1)
+        q.add_argument("--mem", type=quantity, default=2 * 1024**3)
+        q.add_argument("--address", help="Approved reachable SSH endpoint")
+        q.add_argument("--ssh-port", type=int)
+        q.add_argument("--jump", help="Approved SSH bastion user@host")
+        q.add_argument(
+            "--port", type=int, default=8080, help="Loopback editor tunnel port"
+        )
+        q.add_argument("--print-only", action="store_true")
+        q.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     q = sub.add_parser("image")
     q.add_argument("action_or_name", nargs="?", default="list")
     q.add_argument("name", nargs="?")
@@ -466,6 +522,14 @@ def dispatch(a, core):
     for key in ["project", "image", "workspace"]:
         if getattr(a, key, None):
             choices[key] = getattr(a, key)
+    if a.command == "storage":
+        from .storage_commands import storage_command
+
+        return storage_command(a, core, choices)
+    if a.command in ("host", "vscode"):
+        from .remote_sessions import host_command
+
+        return host_command(a, core, choices)
     if a.command in COMMAND_HANDLERS:
         result = COMMAND_HANDLERS[a.command](a, core, choices)
         if order:

@@ -133,6 +133,7 @@ class Core:
         profile,
         resources,
         workspace="/workspace",
+        shared_claim=None,
     ):
         import base64
 
@@ -155,6 +156,14 @@ class Core:
             fs_group=1000,
             volumes=(
                 [
+                    {
+                        "volume_type": "shared_volume",
+                        "name": shared_claim,
+                        "mount_path": "/workspace",
+                    }
+                ]
+                if shared_claim
+                else [
                     {
                         "volume_type": "ephemeral",
                         "name": "workspace",

@@ -197,12 +197,12 @@ class Observation:
         return True
 
 
-def partition_info(args, core, choices):
+def partition_info(args, core, choices, *, profiles=None):
     """Return table rows and provenance; no projects, jobs or volumes are changed."""
     max_age = getattr(args, "max_age", DEFAULT_MAX_AGE)
     if not math.isfinite(max_age) or max_age <= 0:
         raise AtlasError("--max-age must be positive and finite")
-    profiles = core.profiles()
+    profiles = core.profiles() if profiles is None else profiles
     partitions = profiles_by_partition(profiles)
     with monitoring_session(core) as (client, identity):
         tenant_source, global_source = discover_sources(client)

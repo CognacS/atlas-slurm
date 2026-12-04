@@ -100,6 +100,7 @@ def run(config):
     started = time.monotonic()
     request = config["request"]
     root = Path(config.get("root", "/workspace"))
+    shared = (config.get("storage") or {}).get("kind") == "shared"
     objects = object_store(config)
     catalogue = Catalogue(objects)
     job_id = config["id"]
@@ -203,7 +204,7 @@ def run(config):
 
     def save(final=False):
         """Compare against our own last capture, never another writer's head."""
-        if not restored[0]:
+        if not restored[0] or shared:
             return
         with save_lock:
             if not final and periodic_stop.is_set():
@@ -341,7 +342,15 @@ def run(config):
         manifest = catalogue.manifest(head)
         if manifest["conflicts"]:
             raise AtlasError("WORKSPACE_CONFLICT")
-        restore(root, manifest, objects, stopping.is_set)
+        if shared:
+            from .shared_workspace import prepare
+
+            prepare(config["storage"], workspace)
+        else:
+            restore(root, manifest, objects, stopping.is_set)
+        from .shared_workspace import execution_directory
+
+        cwd = execution_directory(root, config.get("cwd", root))
         last_local[0] = manifest["files"]
         restored[0] = True
         if stopping.is_set():
@@ -378,14 +387,21 @@ def run(config):
             # Close the cancellation race between restoration and user code.
             catalogue.change(start_gate)
             destinations = log_destinations(
-                request, job_id, str(root), "script" in config
+                request,
+                job_id,
+                str(root),
+                "script" in config,
+                str(Path(cwd).resolve().relative_to(Path(root).resolve())),
             )
             # Keep unredirected foreground output as ordinary workspace logs too.
             # Core may remove finished container logs before a polling client sees
             # a short job; these files let it replay the missing final bytes.
             for kind in ("stdout", "stderr"):
                 if kind not in destinations:
-                    foreground_paths[kind] = f".atlas-{kind}-{job_id}.log"
+                    foreground_paths[kind] = str(
+                        Path(cwd).resolve().relative_to(Path(root).resolve())
+                        / f".atlas-{kind}-{job_id}.log"
+                    )
             destinations.update(foreground_paths)
             if destinations:
                 for path in set(destinations.values()):
@@ -411,6 +427,8 @@ def run(config):
                 SLURM_JOB_ID=job_id,
                 SLURM_CPUS_PER_TASK=str(request["cpus"]),
                 SLURM_NTASKS="1",
+                SLURM_SUBMIT_DIR=str(cwd),
+                SLURM_JOB_NAME=request["name"],
                 PATH=str(runtime) + os.pathsep + env.get("PATH", ""),
             )
             command = config.get("argv") or [
@@ -419,7 +437,7 @@ def run(config):
             ]
             process[0] = subprocess.Popen(
                 command,
-                cwd=root,
+                cwd=cwd,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -498,7 +516,7 @@ def run(config):
             while True:
                 try:
                     save(final=True)
-                    persistence[0] = "SAVED"
+                    persistence[0] = "SHARED" if shared else "SAVED"
                     break
                 except Exception:
                     persistence[0] = "FAILED"

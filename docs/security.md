@@ -106,3 +106,51 @@ Interactive commands may contain sensitive arguments and are saved as plaintext 
 ## Virtual workspace paths and terminal output
 
 Virtual cd/pwd selections live in the local project configuration and grant no additional access. `/` is the selected workspace root; remote relative paths never become host filesystem paths. Upload sources/download destinations remain host paths with existing guards. Navigation does not follow symlinks. Published metadata drives listing/completion/find/du; these are not a mount of a live container or the entire S3 bucket. Metadata control characters are escaped in new file renderers, while explicit cat/tail output is raw workload content. JSON remains an explicit export of the existing structured result and may include storage references or project metadata. See [file navigation](file-navigation.md).
+
+## Remote login hosts and shared workspaces
+
+Read [remote host setup and security](remote-host.md) before enabling `atlas host`
+or `atlas vscode`. The server uses key-only SSH with a pinned host identity and
+keeps the editor on loopback behind an SSH tunnel. The client stores an unencrypted
+private key in private per-user application state unless you supply an identity.
+Native SDK credentials remain in the host's private ephemeral home; they are not
+copied from the laptop or stored in the shared workspace. SDK dotenv credential
+export is disabled and refreshed credential files receive a restrictive umask.
+
+Shared live files use normal filesystem semantics, without the artifact backend's
+conflict merge or retained snapshots. Project collaborators with write permissions
+and executed code/extensions are trusted. A durable RWX claim needs a verified
+operator retention/backup policy. The default SSH route uses Atlas's authenticated
+HTTPS/WebSocket proxy, with SDK-refreshed tokens in headers, TLS verification and
+independent OpenSSH host/client key checks. No token is written to SSH configuration
+or passed on a command line. The forwarded browser editor is reachable by local
+processes/users on your trusted client while its loopback tunnel is open. The CLI fails if
+that storage is missing; it never silently substitutes per-job copies.
+
+The shared project's claim is not owned/deleted by host shutdown. One host performs
+artifact backups, excluding the internal identity marker. Existing volume files take
+precedence over saved snapshots after a host crash. Incomplete/failed backups cannot
+justify deleting live storage. Normal stop drains managed compute jobs; forced stop
+retains volume/jobs. See [shared storage](shared-storage.md) for retention, permissions,
+backup consistency, explicit operator cleanup and the remaining provisioning gate.
+
+
+### Workflow-held login-host storage
+
+`--session-volume` creates a project-authorized RWX claim held by a workflow and
+suspended workflow node. Project members and mounted jobs share ordinary filesystem
+access. Do not put credentials in the shared directory. S3 backups and their
+retention are the recovery boundary if the owner/volume disappears; recent edits
+can be lost. Reserved CPU Jobs retain their native deadlines. The suspended volume owner and
+host Deployment had no observed active deadline, which is not a permanent-storage
+guarantee. `release-volume` is explicit
+and requires a stopped host, no active/uncertain jobs, and a final backup when the
+host had started. It can delete the session volume through workflow termination.
+
+Desktop SSH configurations contain public routing and key paths, not Core
+credentials. Each ProxyCommand obtains/refreshes authentication through the SDK
+and sends tokens only to the configured HTTPS proxy. Host keys remain pinned.
+Changing a saved project's writable host metadata is a trust-sensitive action;
+this feature assumes trusted project collaborators. VS Code extensions execute
+with the host identity and its Atlas permissions. Authentication and plugin
+configuration on your laptop are not automatically installed in the host.

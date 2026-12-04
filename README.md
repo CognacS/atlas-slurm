@@ -4,6 +4,28 @@ Run Slurm-style batch scripts on Atlas, with durable named workspaces stored in 
 
 The interactive shell supports arrow-key editing, Up/Down command recall and persistent local history. Prefix a command with a space to exclude it from history. Restart an already running shell after updating. See [interactive shell](docs/interactive-shell.md) for keys, storage and clearing history.
 
+## Remote host and editor
+
+Experimental `atlas host` and `atlas vscode` commands provide a reserved CPU login
+host, key-only SSH, desktop VS Code Remote SSH configuration and a tunneled browser
+editor. Request self-service RWX storage with `--session-volume SIZE`; a suspended
+workflow retains its volume, while changed files are periodically backed up to S3.
+Host and compute jobs access the same live files. Existing independent RWX claims
+remain supported through `--claim` or `atlas storage use CLAIM`.
+
+SSH uses the SDK-configured authenticated Atlas HTTPS/WebSocket proxy. A live test
+verified SSH and an independent `srun` job reading a host file and writing output
+that the host could read back. Reserved CPU Jobs have a verified seven-day native
+deadline; the suspended volume owner and host Deployment have no observed active
+deadline. Storage still depends on the owner workflow and is not guaranteed
+permanent. See [remote host setup](docs/remote-host.md) and
+[storage/recovery](docs/shared-storage.md).
+
+GPU submission now prefers compatible profiles with sufficient observed capacity,
+then greater quota-aware GPU headroom. Unknown monitoring data falls back to
+configured profile order; requests are never enlarged and admission is not
+promised. See [resource information](docs/sinfo.md).
+
 ## Security
 
 Read [security considerations](docs/security.md) for authentication/session theft, untrusted builds and jobs, shared-project access, file/log disclosure, destructive operations, snapshot retention and supply-chain risks. See [authentication](docs/authentication.md) for unified login, OS credential stores, session expiry and local logout. The standalone isolated handoff passed a user-run live test; saved-session reuse and account matching were also verified against Atlas; deployed expiry/rotation timing remains unverified.
@@ -135,7 +157,7 @@ squeue and sacct support `-j/--jobs ID[,ID...]`, `--state STATE[,STATE...]`, `--
 
 Supported resource/script options: `-J/--job-name`, `-c/--cpus-per-task`, `--mem`, `--gres=gpu[:TYPE]:COUNT`, `--gpus=[TYPE:]COUNT`, `-t/--time`, `-o/--output`, `-e/--error`, `-N/--nodes=1`, `-n/--ntasks=1`. Command-line options override script directives. Unknown directives fail explicitly. Defaults: 1 CPU, 4 GiB, no GPU. Bare memory values mean MiB; suffixes K/M/G/T/P/E are binary. Time uses Slurm formats and rounds seconds up to minutes; omitted time or zero adds no CLI timer. Queue waiting is excluded. The wrapper timer includes restore/setup; on expiry it stops user processes, grants up to 30 seconds, then attempts a final save. A native deadline can still terminate the container. Inspection shows the requested limit, otherwise the observed native limit, and exposes the native cap separately.
 
-Profiles are selected internally to preserve explicit reservations. Explicit GPU model requests require a verified mapping in local `gpu_types` configuration (profile ID to device type); without one they fail rather than guess from profile names. Untyped GPU requests work without that mapping. Automatic verified GPU inventory and free-GPU-aware selection are high-priority follow-up work. Profile limits can exceed requested reservations.
+Profiles are selected internally to preserve explicit reservations. GPU selection uses verified live model mappings and quota-aware headroom; configured `gpu_types` mappings remain a fallback. Explicit GPU model requests fail without a verified mapping rather than guessing from names. When monitoring is unavailable, compatible profiles use configured order. Profile limits can exceed requested reservations. Automatic model selection does not establish CUDA/application compatibility; request a verified model explicitly when your image needs one. See [selection details](docs/sinfo.md#automatic-submission-selection).
 
 Batch output defaults to combined `slurm-%j.out`. `%j` and `%%` are supported; paths must stay inside the workspace. Output truncates at job startup. Standalone `srun` streams to the client unless redirected by output/error options. Unredirected streams also have recovery files `.atlas-stdout-JOB_ID.log` and `.atlas-stderr-JOB_ID.log` in the workspace; the client replays missed final bytes if Core has already removed container logs. Live output is bounded and may report a gap; saved log files remain the recovery source. Losing connectivity cannot guarantee delivery of cancellation; inspect the job after reconnecting. No automatic native force is applied to an unacknowledged cooperative cancellation. Ctrl+C while waiting for an allocation cancels the queued job; running jobs use the status/double-interrupt sequence.
 
@@ -229,4 +251,4 @@ The implementation separates command parsing, application operations, pure tree 
 
 Workspace file content uses boto3's managed uploads through the SDK-provided S3 client, including multipart uploads for large files. Mutable catalogue updates retain conditional writes to protect concurrent saves. Run inspection reuses SDK pagination while preserving readable results if a later page is denied.
 
-See [runner lifecycle](docs/runner-lifecycle.md), [saved workspace behavior](docs/workspaces.md), [security](docs/security.md) and the [feature queue](docs/feature-backlog.md). Multi-node/MPI, arrays, dependencies, remote interactive terminals, VS Code, arbitrary signals, environment import and advanced build options remain deferred. The displayed Atlas queue/GPU partitions are implemented; explicit scheduling partition selection is not.
+See [runner lifecycle](docs/runner-lifecycle.md), [saved workspace behavior](docs/workspaces.md), [security](docs/security.md) and the [feature queue](docs/feature-backlog.md). Multi-node/MPI, arrays, dependencies, compute-allocation PTYs, GPU editor/debugging, arbitrary signals, environment import and advanced build options remain deferred. The experimental CPU host and tunneled browser editor are described above. The displayed Atlas queue/GPU partitions are implemented; explicit scheduling partition selection is not.

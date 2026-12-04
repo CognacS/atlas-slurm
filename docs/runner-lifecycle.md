@@ -2,6 +2,9 @@
 
 The runner validates requests, restores saved workspace state, executes the workload and publishes file changes. Routine queued/running work does not prompt for input. Unresolved workspace conflicts require explicit resolution. Temporary upload failures do not by themselves terminate user code; deadlines and final-save budgets still apply.
 
+The diagram and ordered restore/save steps below describe the default artifact backend.
+For the optional shared backend, use the shared-host sequence at the end of this page.
+
 ## Submission and remote execution
 
 ```mermaid
@@ -55,7 +58,7 @@ Startup failures use the same best-effort outcome-reporting/cleanup path where i
 ### Before the remote runner starts
 
 1. **Resolve choices automatically.** Use local `.atlas/` project/image/workspace selections and supported one-shot overrides. Default to `main` and atomically create it when appropriate. Do not silently create a misspelled explicit workspace. No implicit application-source upload occurs.
-2. **Validate locally.** Parse supported `#SBATCH` options and command-line overrides. Reject unsupported options, outside-workspace output paths, incompatible known resources, known shorter native caps and known unresolved conflicts. Use defaults of one CPU,4GiB RAM and zero GPUs. Resolve profiles internally and deterministically; explicit GPU count/type remains mandatory when supplied. Free-GPU-aware selection is high-priority follow-up, not implemented inventory.
+2. **Validate locally.** Parse supported `#SBATCH` options and command-line overrides. Reject unsupported options, outside-workspace output paths, incompatible known resources, known shorter native caps and known unresolved conflicts. Use defaults of one CPU,4GiB RAM and zero GPUs. Resolve compatible profiles internally; GPU jobs rank verified quota-aware capacity before deterministic preference/ID tie breaks. Monitoring failure falls back without opening a browser, and explicit GPU count/type remains mandatory when supplied.
 3. **Record and submit.** Protect the workspace/job identity and immutable image revision before job execution. Send the CLI runner, submitted script and job configuration through the supported Atlas function/container path. Keep credentials out of script/source arguments. Submission failure and ambiguous network acknowledgement need recoverable bookkeeping rather than blind duplicate submission. `sbatch` returns the accepted job ID; `srun` waits through queueing and execution.
 4. **Let Atlas allocate and initialize.** Queue waiting and platform/image startup before the wrapper are outside the CLI timer. No laptop-side process is required for subsequent saving or timer enforcement.
 
@@ -93,3 +96,47 @@ Other jobs and file commands may update saved state. They do not update this job
 | Cooperative cancellation | Record actual termination details | Final save attempted | Cancelled after finalization; request acceptance is not completion |
 | Startup conflict | Not executed | Existing state unchanged | WORKSPACE_CONFLICT; explicit resolution/resubmission |
 | Native force, crash or platform termination | May be unavailable | Final save not guaranteed | Show verified backend cause; retain last durable state and known status |
+
+## Shared-host execution order
+
+1. Select the project/compute image and an empty or already-shared workspace.
+2. Record a unique host intent. Reuse an existing named RWX claim, or build/start
+   a native workflow with an Argo Suspend node to retain a new project RWX claim.
+   Record every acknowledged volume run before proceeding; do not retry an
+   ambiguous submission blindly. The suspended node creates no compute keeper.
+3. Submit the reserved CPU host service with its server image and named claim.
+   The host waits for acknowledgement, validates the raw Bound/RWX claim and
+   session owner, checks the actual mount, and initializes its workspace marker.
+   A new workspace root restores its saved artifact head; an existing live root
+   remains authoritative.
+4. Install private SDK/session configuration and bare Slurm-command wrappers in
+   the ephemeral host home. Start key-only SSH and optionally the loopback editor;
+   publish only the public host key and readiness metadata. Start one incremental
+   S3 backup worker for the live shared tree.
+5. Connect through the authenticated HTTPS/WebSocket proxy and pinned SSH tunnel.
+   Use desktop VS Code Remote SSH with the exported configuration, or the tunneled
+   browser editor. Edit files in the printed shared working directory.
+6. Host `sbatch`/`srun` verifies session-owner health, records an immutable compute
+   image revision and the current directory, then submits an independent job
+   mounting the same claim. Admission rechecks storage availability atomically.
+7. The compute runner checks the mount/marker and directory containment, restores
+   no artifact files, executes the script, handles timers/control and streams
+   output. Writes are immediately part of the shared filesystem, subject to
+   application buffering and ordinary concurrent-write semantics.
+8. Compute jobs record `SHARED` persistence without capturing/merging private
+   artifact trees. The host periodically checkpoints changed shared files to S3.
+9. Normal host stop blocks admission, drains jobs and confirms a final backup.
+   Force stop retains the volume owner for recovery. Confirm native termination
+   before a replacement host reuses the workspace; independent jobs may continue
+   while a replacement starts if the backing volume remains alive.
+10. Explicit `release-volume` confirms host termination, no active/uncertain jobs
+    and a final backup after storage initialization. It atomically closes job
+    admission and prevents replacement races before stopping the owner workflow.
+    This can delete the session volume. A new session restores the last saved S3
+    head into a new claim; changes not backed up before abrupt loss can be lost.
+
+Reserved CPU Jobs have a verified seven-day active deadline. The deployed host
+Deployment and suspended owner workflow have no observed active deadline, which
+is not a guarantee of permanent retention or uninterrupted availability.
+See [remote host setup](remote-host.md). The artifact-only fallback remains
+available without a login host.

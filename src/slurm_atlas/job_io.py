@@ -238,6 +238,29 @@ def replay_saved(service, job, path, delivered):
     outputs = {path: path} if path else job.get("foreground_paths", {})
     if not outputs:
         return
+    if (job.get("storage") or {}).get("kind") == "shared":
+        from .shared_workspace import prepare
+        from .filesystem import open_destination
+        import os
+
+        try:
+            root = prepare(job["storage"], job["workspace"])
+            for stream, saved_path in outputs.items():
+                destination = (
+                    sys.stderr if path is None and stream == "stderr" else sys.stdout
+                )
+                descriptor = open_destination(root, saved_path, os.O_RDONLY)
+                with os.fdopen(descriptor, "rb") as content:
+                    content.seek(delivered.get(stream, 0))
+                    shutil.copyfileobj(content, destination.buffer, 1024 * 1024)
+                    destination.flush()
+            return
+        except (AtlasError, OSError):
+            print(
+                "Shared output recovery requires access to the mounted workspace; inspect logs on the host.",
+                file=sys.stderr,
+            )
+            return
     writer = None
     try:
         writer, head = service.catalogue.begin(job["workspace"])

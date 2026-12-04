@@ -11,6 +11,13 @@ from .errors import AtlasError
 
 
 def locate(start=None):
+    if start is None and os.environ.get("ATLAS_CONFIG_FILE"):
+        selected = Path(os.environ["ATLAS_CONFIG_FILE"]).expanduser().resolve()
+        if not selected.is_file():
+            raise AtlasError(
+                "ATLAS_CONFIG_FILE does not identify an existing configuration file"
+            )
+        return selected
     start = Path(start or Path.cwd()).resolve()
     for parent in (start, *start.parents):
         if (parent / ".atlas/config.json").is_file():
@@ -54,3 +61,19 @@ def select_workspace(name):
     if data.get("image"):
         data.setdefault("workspace_choices", {})[data["image"]] = name
     write(data)
+
+
+def private_text(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.is_symlink():
+        raise AtlasError("Refusing a symbolic-link credential/configuration path")
+    descriptor = os.open(
+        path,
+        os.O_CREAT | os.O_TRUNC | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    if hasattr(os, "fchmod"):
+        os.fchmod(descriptor, 0o600)
+    with os.fdopen(descriptor, "w") as stream:
+        stream.write(value)

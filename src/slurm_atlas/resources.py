@@ -49,7 +49,7 @@ def memory_size(value):
         value /= 1024
 
 
-def resolve(request, profiles, preferences=(), gpu_types=None):
+def resolve(request, profiles, preferences=(), gpu_types=None, availability=None):
     """Pick a deterministic compatible profile without guessing GPU identity."""
     # Mapping is project metadata verified against applied specs/device evidence.
     gpu_types = gpu_types or {}
@@ -79,7 +79,16 @@ def resolve(request, profiles, preferences=(), gpu_types=None):
             "No verified compatible resource mapping. Explicit GPU type needs a verified project mapping."
         )
     order = {name: i for i, name in enumerate(preferences)}
-    eligible.sort(key=lambda p: (order.get(p["id"], len(order)), p["id"]))
+
+    def priority(profile):
+        # Unknown capacity sorts after observed capacity; zero is still known.
+        free = (availability or {}).get(profile["id"])
+        capacity = (
+            (0 if free >= request.gpus else 1, -free) if free is not None else (2, 0)
+        )
+        return (*capacity, order.get(profile["id"], len(order)), profile["id"])
+
+    eligible.sort(key=priority)
     selected = eligible[0]
     return {
         "profile": selected["id"],

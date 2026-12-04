@@ -67,3 +67,19 @@ For data/authentication risks, see the [security guide](security.md). For source
 ## Table sorting
 
 Use `-S/--sort` and the command-specific Slurm environment default to order rows. Numeric values sort numerically; unknowns remain last. Readable column names support Atlas-specific GPU/quota fields. JSON ignores table sorting. See [sorting options and defaults](table-sorting.md).
+
+## Automatic submission selection
+
+For GPU requests, submission reuses this verified capacity query once and ranks
+compatible profiles by sufficient AVAILABLE units, then greater AVAILABLE, then
+configured preferences and profile ID. Profiles must still satisfy the exact GPU
+count, CPU/memory constraints and any verified requested GPU type. AVAILABLE
+includes committed quota reservations and global idle inventory; it is an
+aggregate observation, not a reservation or proof of placement on one node.
+
+Missing counts remain unknown. Known zero capacity can still be submitted to the
+Atlas queue. When monitoring cannot be queried, submission prints a short warning
+and uses the configured deterministic order, without opening a login browser.
+An explicit GPU type still requires a verified live or project mapping. CPU-only
+submission does not query monitoring. The recorded job includes the selected
+profile, observed timestamp, headroom and selection basis for later inspection.

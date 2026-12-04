@@ -12,7 +12,11 @@ Agreed first-version scope lives in [design-discussion.md](../README.md). The in
 
 ## High-priority next feature
 
-**F-008 — Select profiles using verified free GPU availability.** The [sinfo display](sinfo.md) now reports queried quotas and cluster-wide unallocated GPU resource units; automatic free-capacity-aware profile selection remains pending. The user explicitly prioritizes this immediately after the initial deterministic selector. Discover a supported source of schedulable free GPUs by type/profile, with scope and freshness; incorporate it as a selection criterion among profiles satisfying the requested resources and configured preferences. Aggregate utilization and configured GPU limits are not free inventory, and an availability sample cannot guarantee allocation. Verify permissions, shared/dedicated semantics and stale/missing-data fallback before enabling selection. Reuse the initial resolver rather than add another scheduling service. The 2026-12-03 investigation verified the dashboard’s exact per-node GPU expression and separate reserved/shared Kueue metrics. Standalone authenticated Grafana access, shared numeric results and scheduling eligibility remain to be verified; see the saved query payloads. Keep cluster-wide slots separate from nominal quota, borrowing limits, reservations and usage.
+**F-008 — Select profiles using verified free GPU availability: implemented.** GPU
+submission reuses fresh quota/inventory observations to rank compatible profiles,
+records selection provenance and falls back without interactive login when
+monitoring is unavailable. CPU submission does not query monitoring. Aggregate
+headroom is not a scheduling guarantee. See [resource information](sinfo.md).
 
 ## Agreed deferrals
 
@@ -22,7 +26,7 @@ Except for the explicitly high-priority F-008 above, the order below is a propos
 
 | ID | Feature | Intended experience | Dependencies and unresolved questions |
 | --- | --- | --- | --- |
-| F-001 | VS Code access inside a job | Edit, debug, and use terminals against the job's actual files and resources | Verify a supported connection route on Atlas, such as Remote Tunnels or a platform-supported service; define authentication, resource lifetime, reconnect behavior, and preservation of edits. A foreground server process may suffice; a PTY is not inherently required. |
+| F-001 | VS Code access inside a job (experimental CPU host implemented) | Edit, debug, and use terminals against the job's actual files and resources | Code-server behind key-only SSH is implemented and component-tested on Atlas. The authenticated Atlas proxy route is verified; workflow-held RWX storage and reusable desktop SSH configuration are implemented; GPU-allocation debugging remains deferred. See [remote hosts](remote-host.md). |
 | F-002 | Remote interactive terminal | `atlas srun --pty bash` opens a shell inside the allocated job environment | PTY/input transport, terminal resizing, signals, disconnect/reconnect behavior, and allocation cleanup. |
 | F-003 | Coordinated multi-node execution | A single distributed job spans several nodes, using Slurm-style node/task/GPU requests | Verify an Atlas distributed backend; coordinate worker placement, startup, networking, ranks, failure handling, and workspace publication. Multiple independent jobs are already within initial scope. |
 | F-004 | Job arrays | Use `--array` and array task IDs for parameter sweeps, including concurrency limits | Durable scheduling/throttling, per-element identity and cancellation, and workspace isolation/publication policy. |
@@ -61,8 +65,25 @@ Administrative commands (`sacctmgr`, `sdiag`), a GUI (`sview`), OCI runtime inte
 
 ## Still in the current design discussion
 
-The initial directive subset, artifact workspace fallback, metadata browsing and resource visibility are implemented; see the README. Automatic verified GPU-model mapping and free-GPU-aware selection remain follow-up work. Broader Slurm coverage requires an explicit scope decision.
+The initial directive subset, artifact workspace fallback, metadata browsing and resource visibility are implemented; see the README. Automatic verified GPU-model mapping and free-GPU-aware selection are now implemented using the verified capacity adapter. Broader Slurm coverage requires an explicit scope decision.
 
 ## Maintaining this queue
 
 Record new deferred ideas here when they arise. Give each a stable ID, describe the user benefit, and capture prerequisites. When promoting an item into an implementation phase, update the agreed scope and link its design decision. Preserve completed or rejected entries with their outcome so the reasoning remains available.
+
+## Project workspace storage and login host
+
+Project claim registration (`atlas storage use/show`), single-host incremental
+artifact backups, staged initial restore and draining/forced host stop are
+implemented. `--session-volume SIZE` now provisions a workflow-held RWX volume
+without administrator involvement, using an Argo Suspend node instead of a
+long-running keeper Job. The suspended workflow and host Deployment have no
+observed active deadline; ordinary reserved CPU Jobs retain the verified seven-day
+limit. Session retention still depends on the owning workflow. Guarded explicit
+`release-volume` stops the owner only after host termination, compute completion
+and a confirmed final backup when applicable. Independent claims remain supported.
+
+Desktop VS Code Remote SSH configuration and the browser editor are implemented.
+A live test verified reusable SSH, independent `srun` submission and shared-file
+readback. Full desktop VS Code UI installation, abrupt-loss recovery and long-term
+retention tests remain to be verified. See [remote host](remote-host.md).

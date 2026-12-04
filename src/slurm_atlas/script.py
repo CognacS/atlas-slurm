@@ -156,16 +156,23 @@ def output_path(pattern: str, job_id: str, root="/workspace") -> str:
     return str(path)
 
 
-def destinations(request, job_id, root, batch):
-    """Batch defaults combine streams; foreground defaults preserve client streams."""
+def destinations(request, job_id, root, batch, cwd="."):
+    """Keep relative output paths relative to execution cwd within the workspace."""
+
+    def resolve(pattern):
+        path = output_path(pattern, job_id, root)
+        if cwd != "." and not PurePosixPath(pattern).is_absolute():
+            path = str(PurePosixPath(cwd) / path)
+        return path
+
     if batch:
-        out = output_path(request.get("output") or "slurm-%j.out", job_id, root)
+        out = resolve(request.get("output") or "slurm-%j.out")
         return {
             "stdout": out,
-            "stderr": output_path(request.get("error") or out, job_id, root),
+            "stderr": resolve(request["error"]) if request.get("error") else out,
         }
     return {
-        stream: output_path(request[option], job_id, root)
+        stream: resolve(request[option])
         for stream, option in [("stdout", "output"), ("stderr", "error")]
         if request.get(option)
     }

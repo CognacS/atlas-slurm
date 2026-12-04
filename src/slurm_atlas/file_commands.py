@@ -62,6 +62,15 @@ def _file_operation(s, a, pinned_head=None):
         s.reconcile()
     ws = s.selected_workspace()
     w = s.catalogue.read()["workspaces"][ws]
+    metadata_only = a.file_command == "snapshots" and a.action in (
+        "list",
+        "configure",
+        "cleanup",
+    )
+    if (w.get("storage") or {}).get("kind") == "shared" and not metadata_only:
+        raise AtlasError(
+            "This workspace uses live shared storage; browse it on the remote host. Artifact file commands do not show live shared files."
+        )
     m = s.catalogue.manifest(pinned_head or w["head"])
     files = m["files"]
     cmd = a.file_command

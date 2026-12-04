@@ -1,0 +1,4 @@
+# Operator-only merge patch for the PV bound to the project PVC.
+# kubectl patch pv ACTUAL_BOUND_PV --type merge --patch-file pv-retain.patch.yaml
+spec:
+  persistentVolumeReclaimPolicy: Retain

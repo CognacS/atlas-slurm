@@ -102,7 +102,7 @@ def fingerprint(path, staged=None):
     return digest.hexdigest(), after
 
 
-def capture(root, catalogue, writer, previous):
+def capture(root, catalogue, writer, previous, *, exclude=()):
     root = Path(root)
     entries = {}
     busy = []
@@ -122,6 +122,10 @@ def capture(root, catalogue, writer, previous):
             for name in sorted(dirs + names):
                 path = Path(directory) / name
                 relative = path.relative_to(root).as_posix()
+                if relative in exclude:
+                    if name in dirs:
+                        dirs.remove(name)
+                    continue
                 try:
                     info = path.lstat()
                     entry = {

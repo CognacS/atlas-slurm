@@ -11,3 +11,10 @@ atlas sbatch /path/to/gpu.sbatch
 ```
 
 The first submission creates `main` automatically. Output is `gpu-JOBID.out` in that workspace. Both templates built and passed live startup probes. The initial dedicated-pool smoke test remained queued and was cancelled. A later shared-pool NVIDIA L40S job and CPU readback both passed; see [GPU persistence scripts](gpu-persistence/README.md) and the test report. See the main README for installation, custom image requirements and supported command options.
+
+`Dockerfile.remote` provides the optional SSH login host and code-server browser
+editor. Build it from the repository root with
+`atlas build -f examples/Dockerfile.remote -t remote-login .`; its companion
+`.dockerignore` restricts the context to package inputs. It is separate from the
+training image. Follow [remote host setup](../docs/remote-host.md) for the required
+durable RWX storage, routing, authentication and lifecycle details.

@@ -15,6 +15,7 @@ dependencies = [
     "pathspec>=0.12,<2",
     "prompt-toolkit>=3.0.48,<4",
     "platformdirs>=4,<5",
+    "websockets==15.0.1",
 ]
 
 [project.optional-dependencies]
