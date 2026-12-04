@@ -1,0 +1,8 @@
+# Verified registry tag: library/python:3.11-slim-bookworm
+FROM library/python@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1
+RUN python3 -m venv /opt/atlas-runtime
+RUN /opt/atlas-runtime/bin/pip install --no-cache-dir digitalhub==0.16.0 digitalhub-runtime-container==0.16.0 boto3==1.44.10
+RUN mkdir -p /home/atlas /workspace && chown 1000:1000 /home/atlas /workspace
+ENV HOME=/home/atlas
+USER 1000:1000
+WORKDIR /workspace

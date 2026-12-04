@@ -1,0 +1,73 @@
+# Exploring saved workspace files
+
+Run `atlas login` first and select a project, image and workspace. `atlas file ...` operates on the workspace's latest published files. It does not browse the host filesystem or the image's entire container filesystem. A running job's changes become visible after publication; normal listings are not a live container mount. `tail -f` can follow the selected workspace's active job logs before publication.
+
+## Navigation
+
+From the normal terminal:
+
+```sh
+atlas file pwd
+atlas file mkdir -r data/checkpoints
+atlas file cd data
+atlas file ls
+atlas file ls -l
+atlas file tree
+atlas file cd ..
+atlas file cd /
+```
+
+`cd` is quiet on success; `pwd` prints the virtual path. Without an argument, `file cd` selects the workspace root. `/` means the root of the selected workspace, not the host or container root. Relative paths start at the selected directory; `.` stays there, and `..` stops at the workspace root. Existing saved directories can be selected; symlinks are not followed. Unresolved directory conflicts must be resolved before entering that directory, but a conflict in a descendant does not block browsing its parent.
+
+Directory choices are saved in local `.atlas/config.json`, scoped by project, image and workspace ID. Different workspaces retain separate choices. This never changes the host process directory or the working directory of sbatch/srun jobs. Rebuilding an image retains its workspace choice. A copied/recreated workspace has a different identity and starts at root. A deleted/moved current directory is not silently replaced with root for relative operations; use `cd /` or an explicit absolute workspace path to recover. The prompt's `[file:/path]` is a local hint; file operations validate the actual saved directory.
+
+## Interactive aliases and completion
+
+Inside `atlas`, the following aliases mean their `file` equivalents:
+
+```text
+cd  pwd  ls  tree  stat  cat  tail  find  du  mkdir  cp  mv  rm
+```
+
+For example:
+
+```text
+cd /data
+ls -l
+find . --name '*.pt'
+du -s
+pwd
+```
+
+Aliases apply inside the interactive shell, not as standalone `atlas ls` commands. Use `atlas file ls` outside. With global project/image/workspace options, use the explicit file form. `help ls` and `help file ls` show the corresponding help. A dash in the selection prompt means that selection is unset.
+
+Tab completes command names, file subcommands and supported remote path operands. Path completion is requested explicitly, not on every keystroke. It runs in a background editor task and reads saved metadata only. It follows the virtual directory, quotes spaces and limits `cd` suggestions to directories. Incomplete quoted tokens and option values are left for manual editing. Host upload sources/download destinations are not treated as remote paths. When credentials/network/metadata are unavailable, completion offers no remote candidates; the shell remains usable and a normal file command can show the error. No login browser is opened merely to complete a path.
+
+## Listings, searching and sizes
+
+- `ls` prints one path per line, directories with `/`, and symlinks with their target. An empty directory prints nothing. `ls -l` adds mode, logical size and UTC modification time.
+- `tree` prints an indented hierarchy. `[CONFLICT]` marks conflicting entries in listings, trees and find results; stat reports a conflict flag.
+- `stat PATH` prints readable file metadata. It does not invent an owner/group or physical block allocation not present in the saved manifest.
+- `find [PATH] --name PATTERN [--type f|d|l]` searches saved names with a case-sensitive glob. Quote wildcards in your host shell. `-name` and `-type` are also accepted.
+- `du [PATH]` reports logical regular-file bytes by directory. `du -s [PATH]` reports one total. These are metadata sums, not physical disk usage, deduplicated S3 storage consumption or account quota. Symlink targets are not traversed or counted.
+
+These commands read manifest metadata without downloading dataset/checkpoint contents. Listing paths are relative to the selected virtual directory, including `../...` when inspecting another branch. No globs, pipes or host shell programs are evaluated by the Atlas shell itself.
+
+## Reading, transfers and mutations
+
+`cat PATH` prints file bytes; `tail PATH -n 20` prints saved final lines. `tail -f PATH [--job JOB_ID]` follows a matching active job only in this workspace. It uses read-only job lookup and does not reconcile unrelated jobs. Ctrl+C stops following without cancelling training.
+
+```sh
+atlas file upload ./local.txt /data/note.txt
+atlas file cd /data
+atlas file cp note.txt copy.txt
+atlas file mv copy.txt checkpoints/copied.txt
+atlas file download checkpoints/copied.txt ./downloaded.txt
+atlas file rm checkpoints/copied.txt
+```
+
+Upload source and download destination remain host paths, relative to the host working directory. cp/mv operands, upload destinations and download sources are workspace paths. Specify the full destination path; these existing operations do not implement every host cp/mv directory-target convention. Existing overwrite, recursive-operation and conflict protections remain. Directory cp/mv/rm and transfers require `--recursive`/`-r` where previously required; `mv` therefore differs from host mv for directories. Missing destructive operands are errors, never an implicit current-directory removal. The workspace root cannot be removed/replaced through these commands.
+
+Simple successful cd/mkdir/cp/mv/rm operations are quiet. Transfers print a readable result. Conflict lists/resolutions and snapshots have readable output, including UTC snapshot dates. Explicit JSON is preserved for automation: for example `atlas file ls --json`, `atlas file pwd --json`, `atlas image list --json`, or a global `atlas --json ...`. cat/tail and srun remain byte-stream commands rather than JSON tables. Default non-streaming dictionary results, including build/image/workspace details, use labeled human-readable fields.
+
+See [security](security.md) and [interactive shell](interactive-shell.md).

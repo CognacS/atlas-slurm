@@ -1,0 +1,69 @@
+# Inspect GPU capacity with sinfo
+
+Run `atlas login` once before using monitoring, then:
+
+```sh
+atlas sinfo
+atlas sinfo --type a40
+atlas sinfo --json
+```
+
+The default view has one row per available Atlas queue-policy/GPU-model combination. GPU multiplicity does not create extra rows: requesting one or several GPUs is a separate submission concern. Profiles come from the SDK, quotas from your authenticated tenant datasource, and inventory from the authenticated global datasource. No cluster GPU counts, quota values, tenant/queue names or datasource UIDs are hardcoded.
+
+```text
+PARTITION          AVAIL  TIMELIMIT  AVAILABLE  QUOTA  GPU-IDLE  GPU-TOTAL
+reserved-a40       up     N/A        0          1/1    3         8
+shared-a40         up     N/A        3          0/8    3         8
+shared-l40s        up     N/A        1          7/8    7         18
+```
+
+These are examples from a live verification run, not defaults; values can change immediately.
+
+| Column | Meaning |
+| --- | --- |
+| PARTITION | Reserved/shared policy plus the GPU flavor, grouping the actual supported profiles. |
+| AVAIL | Atlas-specific monitoring reachability: up when fresh valid quota and GPU data are available for this partition; otherwise N/A. This does not establish that the queue accepts submissions. Zero free capacity can still be up. |
+| TIMELIMIT | Current partition-wide maximum job duration. Currently N/A; historical per-job deadlines are not substituted and N/A does not mean unlimited. |
+| AVAILABLE | `min(total queue allowance - committed quota, GPU-IDLE)`. Unknown operands produce N/A. |
+| QUOTA | Committed GPU quota / configured allowance for your tenant, this queue and this GPU flavor. The allowance is nominal quota plus the finite borrowing limit. |
+| GPU-IDLE | Observed unallocated GPU resource units across the cluster for that model. |
+| GPU-TOTAL | Cluster-wide scheduler-reported allocatable GPU resource units, including allocated units. |
+
+Committed quota includes reservations held while final admission is pending. Ordinary queued jobs without a reservation are not counted. Admitted usage is kept separately in JSON and is not added to reservations. Shared allowance is a borrowing ceiling, not owned hardware or guaranteed immediately lendable capacity. GPU utilization is not used to determine allocation.
+
+## Reading the numbers
+
+Reserved/shared rows for the same model overlap the same hardware; do not sum their GPU-IDLE or GPU-TOTAL columns. AVAILABLE is an aggregate estimate, not a reservation or guarantee that a multi-GPU workload fits one node. CPU, memory, node health, other resource constraints and scheduler/cohort policies can prevent admission. Shared jobs remain preemptible.
+
+The deployed metrics support the same allocation model as the dashboard: allocatable units minus GPU requests of assigned Running/Pending pods. Scrape replicas are deduplicated. The exposed dataset lacks complete node readiness/cordon, effective init/sidecar request and physical-device-sharing information. These limitations are included in structured output; do not interpret the count as a complete physical inventory or health guarantee.
+
+The adapter matches only the verified Atlas convention of returned profile IDs `<count>x<flavor>[-shared]`, checks their declared GPU counts, and corroborates flavors against live metric labels when available. If both monitoring sources are unavailable, profile-derived row names remain but capacity is unknown. It does not construct guessed profile identifiers. It discovers the returned reserved/shared queue pair rather than storing tenant queue names; ambiguous layouts yield unknown quota with a diagnostic. Display partition names do not yet enable `--partition` for submission.
+
+## Freshness and failures
+
+The default maximum source sample age is **120 seconds**, a CLI freshness policy rather than an Atlas scheduler limit. Override it explicitly when needed:
+
+```sh
+atlas sinfo --max-age 60
+```
+
+Queries use one evaluation time. The CLI checks underlying sample ages, rather than treating the query's evaluation timestamp as the scrape time. Quota families are checked separately to avoid timestamp-function label collisions. GPU metric coverage is checked before interpreting an empty allocation vector as zero usage. Responses from a different query evaluation time are rejected, even when a cached age value is small.
+
+Missing, stale, conflicting, non-finite, negative or inconsistent capacity values become N/A, with warnings on stderr. A reported commitment greater than its limit is flagged and does not produce negative AVAILABLE or a silently clamped zero. A missing/unbounded borrowing limit is not converted into a fabricated finite allowance. Authentication errors direct you to login rather than appearing as zero capacity; session renewal uses the existing login manager. A temporarily failed GPU query can leave valid quota visible, and vice versa.
+
+## Structured output and the previous SDK view
+
+`--json` returns an object with `partitions`, observation time, tenant/source scope, sample ages, warnings, limitations and the returned SDK capabilities. Unknown numbers are JSON null. Each row also includes numeric `quota_used`, `quota_total`, separate `admitted_usage`, the backend queue and actual matching profile IDs. `--json` works before or after sinfo; stdout remains JSON and diagnostics remain inside the object.
+
+```sh
+atlas sinfo --capabilities
+atlas sinfo --type cpu
+```
+
+These preserve the previous SDK-only capability/instance-usage view, including its JSON-style presentation, without requiring Grafana. Capability limits and instance utilization are not free inventory. `--type gpu` displays all GPU partitions; `--type MODEL` filters by flavor, case-insensitively. An empty filtered table retains its column header.
+
+For data/authentication risks, see the [security guide](security.md). For source evidence and the remaining backend gaps, see the investigation.
+
+## Table sorting
+
+Use `-S/--sort` and the command-specific Slurm environment default to order rows. Numeric values sort numerically; unknowns remain last. Readable column names support Atlas-specific GPU/quota fields. JSON ignores table sorting. See [sorting options and defaults](table-sorting.md).

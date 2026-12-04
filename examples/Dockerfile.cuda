@@ -1,0 +1,8 @@
+# Verified registry tag: pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+FROM pytorch/pytorch@sha256:c8268a92a69bd500f8be0e665b2630ee006dadaf7bfbc24249141b15ff622755
+RUN python3 -m venv /opt/atlas-runtime
+RUN /opt/atlas-runtime/bin/pip install --no-cache-dir digitalhub==0.16.0 digitalhub-runtime-container==0.16.0 boto3==1.44.10
+RUN mkdir -p /home/atlas /workspace && chown 1000:1000 /home/atlas /workspace
+ENV HOME=/home/atlas
+USER 1000:1000
+WORKDIR /workspace

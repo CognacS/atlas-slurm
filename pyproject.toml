@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "slurm-atlas"
+version = "0.1.0"
+description = "Slurm-style jobs and durable workspaces on Atlas"
+readme = "README.md"
+requires-python = ">=3.10,<3.15"
+dependencies = [
+    "digitalhub==0.16.0",
+    "digitalhub-runtime-container==0.16.0",
+    "boto3>=1.35.76,<2",
+    "pathspec>=0.12,<2",
+    "prompt-toolkit>=3.0.48,<4",
+    "platformdirs>=4,<5",
+]
+
+[project.optional-dependencies]
+dev = ["ruff==0.9.9"]
+monitoring = ["playwright>=1.49,<2", "keyring>=25.6,<26", "filelock>=3.16,<4"]
+
+[project.scripts]
+atlas = "slurm_atlas.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+slurm_atlas = ["templates/*", "templates/.dockerignore"]
