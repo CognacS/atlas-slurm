@@ -387,10 +387,10 @@ class Catalogue:
             if ref["workspace"] != workspace:
                 raise AtlasError("Writer/workspace mismatch")
             w = s["workspaces"][workspace]
-            if (
-                expected_head is not Ellipsis
-                and w.get("active_host")
-                and writer != "host-" + w["active_host"]
+            from .shared_workspace import backup_allowed
+
+            if expected_head is not Ellipsis and not backup_allowed(
+                s, workspace, writer
             ):
                 raise AtlasError("Backup host was replaced; refusing stale publication")
             if expected_head is not Ellipsis and w["head"] != expected_head:
@@ -467,6 +467,10 @@ class Catalogue:
         self.change(lambda s: s["writers"].pop(writer, None))
 
     def idle(self, s, workspace):
+        from .shared_workspace import active_operations
+
+        if active_operations(s, workspace):
+            raise AtlasError("Workspace has an active or uncertain live file operation")
         if any(
             j["workspace"] == workspace
             and j.get("state") not in ("COMPLETED", "ERROR", "STOPPED", "CANCELLED")

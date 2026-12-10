@@ -181,7 +181,32 @@ def core_identity(core):
     user = authenticated_username(core)
     configuration = core.get("/.well-known/configuration")
     credentials = core.dh.get_credentials_and_config()
-    endpoint = origin(credentials["DHCORE_ENDPOINT"])
+    native_endpoint = credentials["DHCORE_ENDPOINT"]
+    from . import config
+
+    if config.remote_interface():
+        selected = config.read()
+        if selected.get("monitoring_core_origin"):
+            endpoint = origin(selected["monitoring_core_origin"])
+        else:
+            # Native Atlas jobs reach Core through an internal HTTP service.
+            # This identity value never changes Grafana's HTTPS-only transport.
+            from urllib.parse import urlsplit
+
+            parsed = urlsplit(native_endpoint)
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+                or parsed.query
+                or parsed.fragment
+                or parsed.path not in ("", "/")
+            ):
+                raise AtlasError("Invalid native Core origin")
+            endpoint = native_endpoint.rstrip("/")
+    else:
+        endpoint = origin(native_endpoint)
     tenant = configuration.get("k8s_namespace")
     if not isinstance(tenant, str) or not tenant:
         raise AtlasError("Core did not confirm the tenant namespace")
@@ -218,11 +243,26 @@ def check_identity(client, identity, record=None):
 
 @contextmanager
 def monitoring_session(
-    core, *, interactive=False, storage=None, timeout=300, root=None, on_browser=None
+    core,
+    *,
+    interactive=False,
+    storage=None,
+    timeout=300,
+    root=None,
+    on_browser=None,
+    cookie_source=None,
 ):
     """Reuse a session, renew rotated cookies, or log in once when permitted."""
     if timeout <= 0:
         raise AtlasError("Login timeout must be positive")
+    from . import config
+
+    if config.remote_interface():
+        from .host_monitoring import session
+
+        with session(core) as connected:
+            yield connected
+        return
     identity, scope = account_scope(core)
     store = SessionStore(scope, storage, root)
     from filelock import Timeout
@@ -264,10 +304,14 @@ def monitoring_session(
                         print("Complete FBK sign-in in the browser.", file=sys.stderr)
                     try:
                         with redirect_stdout(sys.stderr):
-                            cookie = capture_cookie(
-                                identity["monitoring_origin"],
-                                timeout,
-                                diagnostics=False,
+                            cookie = (
+                                cookie_source()
+                                if cookie_source
+                                else capture_cookie(
+                                    identity["monitoring_origin"],
+                                    timeout,
+                                    diagnostics=False,
+                                )
                             )
                     except ImportError:
                         raise AtlasError(
@@ -348,6 +392,21 @@ def login_command(args, core, progress=None):
             )
     if progress:
         progress("core")
+    from . import config
+
+    if not config.remote_interface():
+        from .host_login import selected_host, login
+        import copy
+
+        host_name = getattr(args, "host", None) or selected_host(
+            core, getattr(args, "project", None)
+        )
+        if host_name:
+            combined = copy.copy(args)
+            combined.host = host_name
+            return login(combined, core, progress)
+    elif getattr(args, "host", None):
+        raise AtlasError("Run atlas login --host NAME on your local computer")
     try:
         with monitoring_session(
             core,
@@ -373,6 +432,20 @@ def login_command(args, core, progress=None):
 
 def logout_command(root=None):
     """Clear all our saved sessions offline, including for expired Core accounts."""
+    from . import config
+
+    if root is None and config.remote_interface():
+        from .host_monitoring import rpc
+
+        try:
+            rpc({"action": "clear"})
+        except LoginRequired:
+            pass
+        return {
+            "monitoring": "Host credential cleared",
+            "server_sessions": "not revoked",
+            "core": "SDK credentials unchanged",
+        }
     try:
         from platformdirs import user_config_path
         from filelock import Timeout

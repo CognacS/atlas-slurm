@@ -373,7 +373,11 @@ def observe_queue(core, profiles, when=None, *, details=False):
     ):
         # Keep readable Core jobs, but do not silently claim unit completeness.
         # Fixed text prevents credentials/server responses entering diagnostics.
+        from .config import remote_interface
+
         result["warnings"].append(
-            "Unit monitoring unavailable; showing readable Core jobs only. Run atlas login --status."
+            "Unit monitoring unavailable on this host; showing readable Core jobs only. On your local computer run: atlas login --host login"
+            if remote_interface()
+            else "Unit monitoring unavailable; showing readable Core jobs only. Run atlas login --status."
         )
     return result

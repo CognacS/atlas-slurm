@@ -36,7 +36,14 @@ def require_owned(record, core):
 def private_directory(key):
     if not re.fullmatch(r"[a-f0-9]{32}", key):
         raise AtlasError("Invalid remote session identity")
-    path = user_state_path("slurm-atlas", appauthor=False) / "hosts" / key
+    from .config import remote_interface
+
+    if remote_interface():
+        from .host_access import ssh_home
+
+        path = ssh_home() / ".local/state/slurm-atlas/hosts" / key
+    else:
+        path = user_state_path("slurm-atlas", appauthor=False) / "hosts" / key
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if path.is_symlink():
         raise AtlasError("Refusing a symbolic-link SSH state directory")
@@ -64,7 +71,7 @@ def create_identity(key, identity_file=None):
         if identity_file
         else private_directory(key) / "id_ed25519"
     )
-    if not identity_file:
+    if not identity_file and not path.exists():
         subprocess.run(
             ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(path)],
             check=True,
@@ -83,10 +90,11 @@ def lookup(args, core, choices):
     if args.name in records:
         matches = [(args.name, records[args.name])]
     else:
+        owner = authenticated_username(core)
         matches = [
             (key, record)
             for key, record in records.items()
-            if args.name == record.get("name")
+            if args.name == record.get("name") and record.get("owner") == owner
         ]
         active = [
             (key, record) for key, record in matches if record.get("state") != "STOPPED"
@@ -124,6 +132,35 @@ def endpoints(raw):
     return sorted(set(values))
 
 
+def public_host_key(record):
+    """Validate the public identity supplied through authenticated project state."""
+    fields = record["host_key"].split()
+    if len(fields) < 2 or fields[0] != "ssh-ed25519":
+        raise AtlasError("Remote host did not publish a supported public host key")
+    try:
+        blob = base64.b64decode(fields[1], validate=True)
+        if (
+            len(blob) != 51
+            or blob[:15] != b"\x00\x00\x00\x0bssh-ed25519"
+            or blob[15:19] != b"\x00\x00\x00 "
+        ):
+            raise ValueError("Invalid ed25519 key encoding")
+    except ValueError:
+        raise AtlasError("Malformed public host key") from None
+    return fields
+
+
+def refresh_proxy_host_key(record, key):
+    fields = public_host_key(record)
+    alias = "atlas-" + key
+    from .host_access import atomic_text
+
+    atomic_text(
+        private_directory(key) / "known_hosts_vscode",
+        f"{alias},[{alias}]:2222 " + " ".join(fields[:2]) + "\n",
+    )
+
+
 def connection_files(
     record, key, core, project, address=None, port=None, jump=None, proxy_command=None
 ):
@@ -157,19 +194,7 @@ def connection_files(
                 "No directly reachable SSH route. Supply --address/--ssh-port and, if needed, --jump through an approved bastion; never disable host-key checks"
             )
     port = port or 2222
-    fields = record["host_key"].split()
-    if len(fields) < 2 or fields[0] != "ssh-ed25519":
-        raise AtlasError("Remote host did not publish a supported public host key")
-    try:
-        blob = base64.b64decode(fields[1], validate=True)
-        if (
-            len(blob) != 51
-            or blob[:15] != b"\x00\x00\x00\x0bssh-ed25519"
-            or blob[15:19] != b"\x00\x00\x00 "
-        ):
-            raise ValueError("Invalid ed25519 key encoding")
-    except ValueError:
-        raise AtlasError("Malformed public host key") from None
+    fields = public_host_key(record)
     local = private_directory(key)
     identity_file = local / "identity.json"
     if not identity_file.exists():
@@ -179,7 +204,9 @@ def connection_files(
     identity = json.loads(identity_file.read_text())["identity"]
     alias = "atlas-" + key
     known = local / ("known_hosts_vscode" if proxy_command else "known_hosts")
-    private_text(known, f"{alias},[{alias}]:{port} " + " ".join(fields[:2]) + "\n")
+    from .host_access import atomic_text
+
+    atomic_text(known, f"{alias},[{alias}]:{port} " + " ".join(fields[:2]) + "\n")
 
     def quoted(value):
         value = str(value)
@@ -206,7 +233,7 @@ def connection_files(
     if jump:
         lines.append("  ProxyJump " + quoted(jump))
     configuration = local / ("ssh_config_vscode" if proxy_command else "ssh_config")
-    private_text(configuration, "\n".join(lines) + "\n")
+    atomic_text(configuration, "\n".join(lines) + "\n")
     return ["ssh", "-F", str(configuration)], alias
 
 
@@ -253,7 +280,15 @@ def release_volume(service, key, record, core, project):
     from .session_storage import stop_volume
 
     def fence(state):
+        from .shared_workspace import active_operations
+
         workspace = state["workspaces"][record["workspace"]]
+        if active_operations(state, record["workspace"]) or workspace.get(
+            "file_backup_required"
+        ):
+            raise AtlasError(
+                "Live file operations or uncheckpointed changes hold this volume; retain it"
+            )
         if workspace.get("active_host") != key:
             raise AtlasError(
                 "Workspace ownership changed; volume release was not started"
@@ -371,7 +406,9 @@ def start(args, core, choices):
     else:
         workspace = service.catalogue.workspace(workspace_name, choices["image"], True)
     for prior in state.get("hosts", {}).values():
-        if prior.get("name") == args.name or prior.get("workspace") == workspace:
+        if (
+            prior.get("name") == args.name and prior.get("owner") == owner
+        ) or prior.get("workspace") == workspace:
             if (
                 prior.get("state") == "STOPPED"
                 and prior.get("native_id")
@@ -391,6 +428,8 @@ def start(args, core, choices):
         from .session_storage import require_volume
 
         require_volume(core, choices["project"], storage)
+    if storage and getattr(args, "simplified", False):
+        storage["persistent_home"] = True
     key = identity()
     profile = next((p for p in core.profiles() if p["id"] == "cpu"), None)
     if profile is None:
@@ -399,11 +438,17 @@ def start(args, core, choices):
         )
     mapping = resolve(Request(cpus=args.cpus, memory=args.mem), [profile])
     image = state["images"][args.server_image]
-    reference = image["revisions"][image["current"]]["image"]
+    server_revision = getattr(args, "server_revision", None) or image["current"]
+    reference = image["revisions"][server_revision]["image"]
     function_name = "h-" + key[:12]
     if len("s-" + choices["project"] + "-" + function_name + "-latest") > 63:
         raise AtlasError("Project name is too long for Core's generated service names")
-    private_key, public_key = create_identity(key, args.identity)
+    identity_key = key
+    if getattr(args, "simplified", False):
+        from .host_access import slot
+
+        identity_key = slot(choices["project"], owner, args.name, core)
+    private_key, public_key = create_identity(identity_key, args.identity)
     identity_record = private_directory(key) / "identity.json"
     private_text(identity_record, json.dumps({"identity": private_key}))
     settings = {
@@ -414,12 +459,16 @@ def start(args, core, choices):
         "workspace_name": workspace_name,
         "project": choices["project"],
         "image": choices["image"],
+        "revision": choices.get("revision")
+        or state["images"][choices["image"]]["current"],
         "storage": storage,
         "bucket": service.objects.bucket,
         "prefix": service.objects.prefix,
         "public_key": public_key,
         "user": "atlas",
         "vscode": args.command == "vscode" or args.with_vscode,
+        "persistent_home": getattr(args, "simplified", False),
+        "owner": owner,
     }
     record = {
         "id": key,
@@ -428,6 +477,10 @@ def start(args, core, choices):
         "owner": owner,
         "image": reference,
         "server_image": args.server_image,
+        "compute_image": choices["image"],
+        "compute_revision": settings["revision"],
+        "workspace_name": workspace_name,
+        "managed": getattr(args, "simplified", False),
         "transport": "websocket",
         "lifecycle_protocol": 2,
         "profile": mapping["profile"],
@@ -442,6 +495,12 @@ def start(args, core, choices):
     }
 
     def reserve(snapshot):
+        from .shared_workspace import active_operations
+
+        if active_operations(snapshot, workspace):
+            raise AtlasError(
+                "A live file operation is active or uncertain; wait before replacing the host"
+            )
         if provisioning or not snapshot["workspaces"][workspace].get("storage"):
             # Conversion must be idle; replacing a shared login host must not
             # require stopping its independent queued/running compute jobs.
@@ -452,7 +511,8 @@ def start(args, core, choices):
                     "Volume release is in progress; wait before replacing the host"
                 )
             if item.get("state") != "STOPPED" and (
-                item.get("name") == args.name or item.get("workspace") == workspace
+                (item.get("name") == args.name and item.get("owner") == owner)
+                or item.get("workspace") == workspace
             ):
                 raise AtlasError(
                     "A host already exists or its submission is uncertain; inspect it before starting another"
@@ -485,6 +545,8 @@ def start(args, core, choices):
             )
             args.claim = claim
             storage = {**storage_config(claim, workspace), "owner_run": owner_run}
+            if getattr(args, "simplified", False):
+                storage["persistent_home"] = True
             settings["storage"] = storage
 
             def attach(snapshot):
@@ -547,10 +609,176 @@ def start(args, core, choices):
     }
 
 
+def simple_start(args, core, choices):
+    """One host per owner/name, automatic environment/storage and reusable SSH."""
+    from .host_environment import DEFAULT_SIZE, prepare
+    from .host_access import register
+    from . import config
+    import hashlib
+
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}", args.name):
+        raise AtlasError("Specify a simple host name (up to 48 characters)")
+    import math
+
+    if (
+        not math.isfinite(args.wait_timeout)
+        or args.wait_timeout <= 0
+        or args.cpus < 1
+        or args.mem < 1
+    ):
+        raise AtlasError("Host resources and readiness timeout must be positive")
+    if args.claim and args.session_volume is not None:
+        raise AtlasError("Choose --claim or --session-volume")
+    if args.session_volume is not None and args.session_volume < 1:
+        raise AtlasError("Session volume size must be positive")
+    owner = authenticated_username(core)
+    service = Service(core, choices)
+    snapshot = service.catalogue.read()
+    active = [
+        (key, h)
+        for key, h in snapshot.get("hosts", {}).items()
+        if h.get("owner") == owner
+        and h.get("name") == args.name
+        and h.get("state") != "STOPPED"
+    ]
+    if len(active) > 1:
+        raise AtlasError(
+            "Multiple hosts match this account/name; inspect them before continuing"
+        )
+    if active:
+        key, record = active[0]
+        if record.get("native_id") and record.get("state") == "READY":
+            native = raw_run(core, choices["project"], record["native_id"])
+            native_state = (native.get("status") or {}).get("state")
+            if native_state in ("STOPPED", "COMPLETED"):
+                service.catalogue.change(
+                    lambda s: s["hosts"][key].update(state="STOPPED")
+                )
+                active = []
+            elif native_state == "ERROR":
+                raise AtlasError(
+                    "The native host failed; stop it before starting a replacement"
+                )
+            else:
+                from .session_storage import require_volume
+
+                saved = snapshot["workspaces"][record["workspace"]]
+                require_volume(core, choices["project"], saved.get("storage") or {})
+    if active:
+        key, record = active[0]
+        if args.dockerfile:
+            raise AtlasError("Stop the current host before rebuilding its environment")
+        if record.get("state") not in ("READY", "STARTING"):
+            raise AtlasError(
+                "Existing host needs attention; inspect atlas host status before retrying"
+            )
+    else:
+        choices = dict(choices)
+        args.simplified = True
+        args.with_vscode = True
+        args.server_image, args.server_revision = prepare(
+            core, choices, args.dockerfile, args.context
+        )
+        if not choices.get("_workspace_override") and choices.get("workspace") in (
+            None,
+            "main",
+        ):
+            choices["workspace"] = (
+                "user-" + hashlib.sha256(owner.encode()).hexdigest()[:10]
+            )
+        saved = next(
+            (
+                w
+                for w in service.catalogue.read()["workspaces"].values()
+                if w["image"] == choices["image"] and w["name"] == choices["workspace"]
+            ),
+            {},
+        )
+        storage = saved.get("storage") or {}
+        if not args.claim and not args.session_volume:
+            if storage.get("owner_run"):
+                native = raw_run(core, choices["project"], storage["owner_run"])
+                if (native.get("status") or {}).get("state") in (
+                    "STOPPED",
+                    "COMPLETED",
+                    "ERROR",
+                ):
+                    args.session_volume = DEFAULT_SIZE
+            elif not storage.get("claim") and not (snapshot.get("storage") or {}).get(
+                "claim"
+            ):
+                args.session_volume = DEFAULT_SIZE
+        result = start(args, core, choices)
+        key = result["id"]
+    deadline = time.monotonic() + args.wait_timeout
+    previous = None
+    while time.monotonic() < deadline:
+        record = service.catalogue.read()["hosts"][key]
+        state = record.get("state")
+        if state != previous:
+            print(
+                "Host " + args.name + ": " + str(state).lower(),
+                file=sys.stderr,
+                flush=True,
+            )
+            previous = state
+        if state == "READY":
+            break
+        if state in ("ERROR", "STOPPED", "DRAINING", "SUBMISSION_AMBIGUOUS"):
+            raise AtlasError("Host is " + str(state) + "; inspect atlas host status")
+        time.sleep(2)
+    else:
+        raise AtlasError(
+            "Host is still starting; run atlas host start again to reconnect without resubmitting"
+        )
+    connection = {}
+    if os.name != "nt":
+        connection = register(
+            core, choices["project"], key, record, install=not args.no_ssh_config
+        )
+    if not args.no_ssh_config:
+        connection = {
+            key: value
+            for key, value in connection.items()
+            if key in ("ssh_alias", "connect")
+        }
+    # Persist selections only in the matching local project; explicit overrides
+    # must not silently rewrite an unrelated .atlas directory.
+    try:
+        local = config.read()
+        if local.get("project") == choices["project"]:
+            local.update(
+                image=record.get("compute_image")
+                or service.catalogue.read()["workspaces"][record["workspace"]]["image"],
+                workspace=record.get("workspace_name")
+                or service.catalogue.read()["workspaces"][record["workspace"]]["name"],
+            )
+            if record.get("compute_revision"):
+                local["revision"] = record["compute_revision"]
+            config.write(local)
+    except AtlasError:
+        pass
+    return {
+        "host": args.name,
+        "state": "READY",
+        "environment": record.get("compute_image"),
+        "workspace": record.get("workspace_path")
+        or service.catalogue.read()["workspaces"][record["workspace"]]["storage"][
+            "root"
+        ],
+        **({"home": record["home_path"]} if record.get("home_path") else {}),
+        **connection,
+        "editor": "atlas host editor " + args.name,
+    }
+
+
 def host_command(args, core, choices):
+    args.name = args.name or "login"
     if not choices.get("project"):
         raise AtlasError("Select a project with atlas init first")
     if args.action == "start":
+        if not args.server_image:
+            return simple_start(args, core, choices)
         return start(args, core, choices)
     service = Service(core, choices)
     if args.action == "doctor":
@@ -565,7 +793,15 @@ def host_command(args, core, choices):
         return [
             {
                 field: record.get(field)
-                for field in ("id", "name", "state", "native_id", "vscode", "claim")
+                for field in (
+                    "id",
+                    "name",
+                    "owner",
+                    "state",
+                    "native_id",
+                    "vscode",
+                    "claim",
+                )
             }
             for record in service.catalogue.read().get("hosts", {}).values()
         ]
@@ -682,9 +918,17 @@ def host_command(args, core, choices):
                 and record.get("lifecycle_protocol") == 2
                 and not args.force
             ):
-                service.catalogue.change(
-                    lambda snapshot: snapshot["hosts"][key].update(state="DRAINING")
-                )
+
+                def drain(snapshot):
+                    from .shared_workspace import active_operations
+
+                    if active_operations(snapshot, record["workspace"]):
+                        raise AtlasError(
+                            "Live file requests are active or uncertain; wait before stopping the host"
+                        )
+                    snapshot["hosts"][key].update(state="DRAINING")
+
+                service.catalogue.change(drain)
                 return {
                     "host": record["name"],
                     "status": "Draining: waiting for compute jobs and a complete backup; shared volume retained",
@@ -710,6 +954,12 @@ def host_command(args, core, choices):
     if record.get("state") != "READY" or not record.get("host_key"):
         raise AtlasError("Remote session is not ready; inspect its status first")
     if args.action == "ssh-config":
+        if record.get("managed"):
+            from .host_access import register
+
+            return register(
+                core, choices["project"], key, record, install=not args.no_ssh_config
+            )
         if args.address or args.jump or args.ssh_port:
             raise AtlasError(
                 "VS Code SSH configuration uses the authenticated Atlas proxy"
@@ -741,9 +991,10 @@ def host_command(args, core, choices):
         return {
             "ssh_config": ssh[2],
             "host": alias,
-            "workspace": service.catalogue.read()["workspaces"][record["workspace"]][
-                "storage"
-            ]["root"],
+            "workspace": record.get("workspace_path")
+            or service.catalogue.read()["workspaces"][record["workspace"]]["storage"][
+                "root"
+            ],
             "instructions": "In VS Code set remote.SSH.configFile to this path, then Remote-SSH: Connect to Host and open the workspace folder",
         }
     editor = args.action == "editor" or args.command == "vscode"

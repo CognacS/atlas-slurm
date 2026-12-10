@@ -34,6 +34,19 @@ def check_conflict(path, conflicts):
 
 
 def file_operation(s, a):
+    if getattr(a, "job", None):
+        from .job_ids import service_id
+
+        a = copy.copy(a)
+        a.job = service_id(s, a.job)
+    workspace = s.selected_workspace()
+    saved = s.catalogue.read()["workspaces"][workspace]
+    if (saved.get("storage") or {}).get(
+        "kind"
+    ) == "shared" and a.file_command != "snapshots":
+        from .live_files import operation
+
+        return operation(s, a)
     # Pin a coherent generation while transferring bytes, so concurrent cleanup
     # cannot reclaim a file between manifest lookup and download.
     if a.file_command in ("cat", "download", "tail"):

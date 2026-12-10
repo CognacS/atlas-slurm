@@ -265,14 +265,18 @@ class RemoteSessionTests(unittest.TestCase):
         self.project.new_function.assert_not_called()
 
     def test_session_volume_is_recorded_before_host_submission(self):
+        requested_sizes = []
+
         def provision(core, project, key, size, record):
+            requested_sizes.append(size)
             record(volume_pipeline="owner")
             return "generated-rwx", "owner"
 
         with patch("slurm_atlas.session_storage.create_volume", side_effect=provision):
             receipt = self.call(
-                "start", "login", "--session-volume", "64M", "--server-image", "login"
+                "start", "login", "--session-volume", "250G", "--server-image", "login"
             )
+        self.assertEqual(requested_sizes, [250 * 1024**3])
         state = self.service.catalogue.read()
         storage = state["workspaces"][self.fixture.ws]["storage"]
         self.assertEqual(storage["claim"], "generated-rwx")
@@ -432,11 +436,19 @@ class RemoteSessionTests(unittest.TestCase):
         old = Path.cwd()
         try:
             os.chdir(root / "experiments")
-            with patch.object(
-                self.core,
-                "submit",
-                return_value=(SimpleNamespace(id="compute-run"), "compute-function"),
-            ) as submit:
+            # Model a host shell with no activated workload environment; the
+            # test runner's laptop venv is unrelated to the shared test volume.
+            with (
+                patch.dict(os.environ, VIRTUAL_ENV="", CONDA_PREFIX=""),
+                patch.object(
+                    self.core,
+                    "submit",
+                    return_value=(
+                        SimpleNamespace(id="compute-run"),
+                        "compute-function",
+                    ),
+                ) as submit,
+            ):
                 key = self.service.submit(Request(), script="#!/bin/bash\npwd\n")
             self.assertEqual(submit.call_args.kwargs["shared_claim"], "workspace")
             self.assertEqual(submit.call_args.args[7], str(root))

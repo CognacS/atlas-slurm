@@ -77,3 +77,65 @@ Login and status use concise human-readable output by default. Login shows Core 
 `atlas login --status` shows a service/status table and either account/storage information or an instruction to run login. If Core needs authentication, Grafana is shown as Not checked. No browser is opened. Quota/inventory diagnostic counts remain available in `--json` output, rather than routine terminal messages. Both `atlas --json login --status` and `atlas login --status --json` are supported.
 
 Colors appear only on interactive terminals; `NO_COLOR` or `TERM=dumb` disables them. Redirected output contains no ANSI color escapes. Symbols fall back to ASCII on encodings that cannot represent them. Browser instructions and warnings go to stderr so JSON stdout remains parseable. The standalone proof retains detailed diagnostic messages for troubleshooting.
+
+## One login command for local use and the host
+
+Run this on your local computer:
+
+```console
+atlas login
+atlas login --status
+```
+
+When a project/image/workspace is selected, the CLI automatically finds your READY
+host for that workspace. It checks both local and host monitoring, reuses every
+valid session and connects only the missing side. Without a matching ready host,
+it retains the ordinary local-only login. Commands inside a host use its existing
+in-memory agent and do not initiate another host login.
+
+An explicit choice is also available:
+
+```console
+atlas login --host login
+atlas login --host login --status
+```
+
+Replace `login` with the host's name or ID. This connects both local and host
+monitoring too. `--storage` selects only the local credential backend; the host
+always keeps its cookie in memory. `--status` and `--no-browser` never open a
+browser. Status distinguishes Core, local Grafana and host Grafana. In combined
+JSON output, `monitoring` is the overall result, while `local_monitoring` and
+`host_monitoring` expose each side independently.
+
+If both sides need login, one isolated browser sign-in establishes two independent
+Grafana sessions. The browser retains temporary FBK SSO state between them; only
+the first Grafana cookie is removed, and the same-origin **Sign in with FBK account**
+link is selected automatically for the second session. Password/MFA entry remains
+manual, and provider policy can still require another challenge. All temporary
+browser/IdP state is discarded before credential handoff. No normal browser
+profile, SSO cookie or FBK refresh token is exported or saved.
+
+The CLI verifies that the two cookies identify different server-side Grafana
+sessions before storing either of the new pair. The local session uses the normal
+credential store and rotation locks. Only the distinct host cookie crosses pinned
+SSH stdin into its private memory agent; it never enters arguments, environment,
+shared files, S3 or persistent HOME. Core remains SDK-managed. Local and host Core
+usernames/units and their Grafana account are verified independently.
+
+If local is already connected and the host is not, the local session is reused
+and only the host needs browser sign-in. A saved Grafana cookie alone does not
+supply the earlier browser's discarded FBK SSO session. Likewise, a valid host is
+retained when only local needs login. If no host existed during an earlier local
+login, rerun `atlas login` after starting one; it will reuse local credentials.
+
+The host agent serializes metric reads and rotation. SSH/VS Code disconnects do
+not discard it, but replacing the container does. Server expiry/revocation can
+also require a new login; ordinary supported rotation is automatic. No deployment
+lifetime is hardcoded. If host setup loses acknowledgement after local login,
+local remains connected; check `atlas login --status` before retrying.
+
+`atlas logout` removes local credentials. `atlas logout --host NAME` clears the
+host credential; inside a host, plain `atlas logout` clears that host's memory
+agent. These operations do not revoke server-side sessions. Use provider session
+revocation for suspected compromise. A READY host and its local SSH identity are
+required; no additional CPU job or administrator access is needed.

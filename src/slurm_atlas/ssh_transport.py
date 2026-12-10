@@ -221,6 +221,7 @@ def proxy_main(argv):
     parser = argparse.ArgumentParser(description="Atlas SSH binary transport")
     parser.add_argument("--project", required=True)
     parser.add_argument("--host", required=True)
+    parser.add_argument("--owner")
     args = parser.parse_args(argv)
     output = sys.stdout.buffer
     try:
@@ -229,11 +230,21 @@ def proxy_main(argv):
             from .remote_sessions import lookup
 
             core = Core()
-            _, _, host = lookup(
+            if args.owner:
+                from .core import authenticated_username
+
+                if authenticated_username(core) != args.owner:
+                    raise AtlasError(
+                        "Sign in with the account that owns this SSH alias"
+                    )
+            _, lookup_key, host = lookup(
                 SimpleNamespace(name=args.host), core, {"project": args.project}
             )
             if host.get("state") != "READY" or host.get("transport") != "websocket":
                 raise AtlasError("Remote host is not ready for SSH")
+            from .remote_sessions import refresh_proxy_host_key
+
+            refresh_proxy_host_key(host, lookup_key)
             with proxy_tunnel(core, args.project, host["native_id"]) as port:
                 with socket.create_connection(
                     ("127.0.0.1", port), timeout=15

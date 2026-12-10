@@ -45,7 +45,12 @@ class LoginDisplay:
             self.line("→ Complete FBK sign-in in the browser.", stream=sys.stderr)
 
     def render(self, result):
+        if "local_monitoring" in result:
+            self.combined(result)
+            return
         if self.status:
+            if result.get("host"):
+                self.line("Host       " + result["host"])
             self.line("SERVICE    STATUS")
             core_connected = result.get("core") == "authenticated"
             self.line(
@@ -71,11 +76,17 @@ class LoginDisplay:
                 self.line("Account    Verified across both services")
                 self.line("Storage    " + self.storage_label(result))
             else:
-                self.line(
-                    "Run atlas login to connect Grafana."
-                    if core_connected
-                    else "Run atlas login first to connect to Atlas."
-                )
+                from . import config
+
+                if not core_connected:
+                    instruction = "Run atlas login first to connect to Atlas."
+                elif result.get("host"):
+                    instruction = "Run atlas login --host " + result["host"]
+                elif config.remote_interface():
+                    instruction = "On your local computer run: atlas login --host login"
+                else:
+                    instruction = "Run atlas login to connect Grafana."
+                self.line(instruction)
             return
         if not self.core_shown:
             self.line("✓ Core connected", success=True)
@@ -93,8 +104,50 @@ class LoginDisplay:
             else "Logged in. Future commands will reuse this session."
         )
 
+    def combined(self, result):
+        """Keep the independent local/host states visible behind one command."""
+        local = result["local_monitoring"] == "authenticated"
+        host = result.get("host_monitoring", result["monitoring"]) == "authenticated"
+        if self.status:
+            self.line("Host              " + result["host"])
+            self.line("SERVICE           STATUS")
+            self.line("Core              Connected", success=True)
+            for label, connected in (
+                ("Grafana (local)", local),
+                ("Grafana (host)", host),
+            ):
+                self.line(
+                    label.ljust(18) + ("Connected" if connected else "Login required"),
+                    success=connected,
+                    warning=not connected,
+                )
+        else:
+            if not self.core_shown:
+                self.line("✓ Core connected", success=True)
+            self.line("✓ Local Grafana connected", success=local)
+            self.line("✓ Host Grafana connected (" + result["host"] + ")", success=host)
+            self.line("✓ Accounts verified", success=True)
+        self.line("")
+        if local:
+            self.line(
+                "Local storage     "
+                + self.storage_label({"storage": result["local_storage"]})
+            )
+        if host:
+            self.line("Host storage      " + self.storage_label(result))
+        if not local or not host:
+            self.line("Run atlas login to connect missing sessions.")
+        elif not self.status:
+            self.line(
+                "Already logged in locally and on the host."
+                if result["session_reused"]
+                else "Local and host monitoring are connected."
+            )
+
     @staticmethod
     def storage_label(result, sentence=False):
+        if result.get("storage") == "host_memory":
+            return "host memory (lost on restart)"
         if result.get("storage") == "plaintext":
             return (
                 "a plaintext file (explicitly selected)"

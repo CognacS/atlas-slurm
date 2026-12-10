@@ -8,8 +8,9 @@ exported. Never log cookie values or raw authentication errors.
 import json
 import math
 import os
+import re
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urljoin
 
 import requests
 
@@ -63,7 +64,48 @@ def session_cookie(cookies, base):
     return matches[0]["value"] if matches else None
 
 
+def continue_fbk_sso(page, base):
+    """Select the same-origin FBK provider, never interact with IdP challenges."""
+    current, expected = urlsplit(page.url), urlsplit(origin(base))
+    if (current.scheme, current.netloc, current.path.rstrip("/")) != (
+        expected.scheme,
+        expected.netloc,
+        "/login",
+    ):
+        return False
+    provider = page.get_by_role(
+        "link", name=re.compile(r"^Sign in with FBK(?: account)?$")
+    )
+    if provider.count() != 1 or not provider.is_visible():
+        return False
+    href = provider.get_attribute("href")
+    if not isinstance(href, str):
+        return False
+    destination = urlsplit(urljoin(base + "/", href))
+    if (
+        destination.scheme != "https"
+        or destination.netloc != expected.netloc
+        or destination.username
+        or destination.password
+        or not re.fullmatch(r"/login/[A-Za-z0-9_-]+", destination.path)
+    ):
+        raise AtlasError("Unexpected FBK provider destination; no link was followed")
+    provider.click(timeout=5000)
+    return True
+
+
 def capture_cookie(base, timeout, *, diagnostics=True):
+    return capture_cookies(base, timeout, diagnostics=diagnostics)[0]
+
+
+def capture_cookies(base, timeout, *, count=1, diagnostics=True):
+    """Use one ephemeral SSO context to create distinct Grafana sessions.
+
+    Only Grafana cookies are returned. No IdP cookie is exported, browser
+    profile is saved, or credential is persisted by this function.
+    """
+    if count not in (1, 2):
+        raise AtlasError("Capture supports one local session or a local/host pair")
     if os.environ.get("DEBUG") or os.environ.get("PWDEBUG"):
         raise AtlasError("Disable browser debug logging before the login proof")
     from playwright.sync_api import sync_playwright
@@ -79,47 +121,72 @@ def capture_cookie(base, timeout, *, diagnostics=True):
             )
             # The deployed cookie lacks Secure: never let this browser send HTTP.
             context.route("http://**/*", lambda route: route.abort())
-            page = context.new_page()
-            page.goto(base + "/login", wait_until="domcontentloaded", timeout=30000)
+            values = []
+            warned = False
+            selected = None
+            page = None
             deadline = time.monotonic() + timeout
-            previous_status = None
-            while time.monotonic() < deadline:
-                cookies = context.cookies([base])
-                value = session_cookie(cookies, base)
-                if value:
-                    selected = next(
-                        c
-                        for c in cookies
-                        if c.get("name") == COOKIE_NAME and c.get("value") == value
+            for _ in range(count):
+                next_page = context.new_page()
+                if selected is not None:
+                    # Stop Grafana requests before deleting only its cookie.
+                    # IdP state stays inside this same temporary browser so SSO
+                    # can issue another independent Grafana session.
+                    page.close()
+                    context.clear_cookies(
+                        name=COOKIE_NAME, domain=selected["domain"], path="/"
                     )
-                    if selected.get("secure") is not True:
-                        print(
-                            "Warning: Grafana cookie lacks Secure; HTTP is blocked and the HTTP-client copy is Secure."
-                            if diagnostics
-                            else "Warning: Grafana's cookie needs extra transport protection. See docs/security.md.",
-                            flush=True,
+                page = next_page
+                page.goto(base + "/login", wait_until="domcontentloaded", timeout=30000)
+                previous_status = None
+                provider_clicked = False
+                while time.monotonic() < deadline:
+                    cookies = context.cookies([base])
+                    value = session_cookie(cookies, base)
+                    if value:
+                        selected = next(
+                            c
+                            for c in cookies
+                            if c.get("name") == COOKIE_NAME and c.get("value") == value
                         )
-                    return value
-                candidates = [c for c in cookies if c.get("name") == COOKIE_NAME]
-                reasons = sorted(
-                    {
-                        reason
-                        for c in candidates
-                        for reason in cookie_issues(c, urlsplit(base).hostname)
-                    }
-                )
-                status = (
-                    "Session cookie rejected: " + "; ".join(reasons)
-                    if candidates
-                    else "Waiting for grafana_session at the expected monitoring origin."
-                )
-                if diagnostics and status != previous_status:
-                    print(status, flush=True)
-                    previous_status = status
-                page.wait_for_timeout(250)
-            raise AtlasError("Login did not complete before the timeout")
+                        if selected.get("secure") is not True and not warned:
+                            warned = True
+                            print(
+                                "Warning: Grafana cookie lacks Secure; HTTP is blocked and the HTTP-client copy is Secure."
+                                if diagnostics
+                                else "Warning: Grafana's cookie needs extra transport protection. See docs/security.md.",
+                                flush=True,
+                            )
+                        if value in values:
+                            raise AtlasError(
+                                "Grafana reused a session; independent local/host sessions were not created"
+                            )
+                        values.append(value)
+                        break
+                    candidates = [c for c in cookies if c.get("name") == COOKIE_NAME]
+                    reasons = sorted(
+                        {
+                            reason
+                            for c in candidates
+                            for reason in cookie_issues(c, urlsplit(base).hostname)
+                        }
+                    )
+                    status = (
+                        "Session cookie rejected: " + "; ".join(reasons)
+                        if candidates
+                        else "Waiting for grafana_session at the expected monitoring origin."
+                    )
+                    if diagnostics and status != previous_status:
+                        print(status, flush=True)
+                        previous_status = status
+                    if values and not provider_clicked:
+                        provider_clicked = continue_fbk_sso(page, base)
+                    page.wait_for_timeout(250)
+                else:
+                    raise AtlasError("Login did not complete before the timeout")
+            return tuple(values)
         finally:
-            # Discard the IdP session before the independent HTTP proof starts.
+            # Discard all temporary IdP/browser state before credential handoff.
             browser.close()
 
 
@@ -245,6 +312,27 @@ class MonitoringSession:
         self.http.cookies.clear()
         self.cookie = None
         self.http.close()
+
+
+def active_session_id(client):
+    """Verify distinct server-side sessions, not merely different rotated cookies."""
+    return session_id_from_tokens(client.get("/api/user/auth-tokens"))
+
+
+def session_id_from_tokens(rows):
+    """Validate the server's own-session marker before comparing session IDs."""
+    if not isinstance(rows, list):
+        raise AtlasError("Cannot verify independent Grafana sessions")
+    active = [
+        row.get("id")
+        for row in rows
+        if isinstance(row, dict)
+        and row.get("isActive") is True
+        and row.get("id") is not None
+    ]
+    if len(active) != 1:
+        raise AtlasError("Cannot uniquely identify the current Grafana session")
+    return active[0]
 
 
 def discover_sources(client):

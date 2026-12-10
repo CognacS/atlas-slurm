@@ -18,6 +18,9 @@ from .service import Service
 from .lifecycle import image_handler, workspace_handler
 
 
+JOB_REFERENCE_HELP = "Full job UID, unique prefix (at least five characters), or @last"
+
+
 # Keep a stable table schema even when there are no job rows to infer it from.
 QUEUE_COLUMNS = {
     "id": "JOBID",
@@ -74,6 +77,7 @@ SINFO_COLUMNS = {
 
 
 def parser():
+    remote = config.remote_interface()
     p = argparse.ArgumentParser(
         prog="atlas",
         description="Slurm-style jobs and durable Atlas workspaces",
@@ -86,6 +90,12 @@ def parser():
     sub = p.add_subparsers(dest="command")
     login = sub.add_parser(
         "login", help="Authenticate Core and monitoring, or reuse saved sessions"
+    )
+    login.add_argument(
+        "--host",
+        nargs="?",
+        const="login",
+        help="Connect local monitoring and this host; otherwise use the selected workspace's ready host",
     )
     login.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     login.add_argument(
@@ -110,6 +120,17 @@ def parser():
         "logout",
         help="Remove all locally managed Grafana sessions; SDK credentials remain",
     )
+    sub.choices["logout"].add_argument(
+        "--host",
+        nargs="?",
+        const="login",
+        help="Clear a login host's in-memory monitoring session",
+    )
+    status = sub.add_parser(
+        "status", help="Check the managed login host and volume keeper"
+    )
+    status.add_argument("name", nargs="?")
+    status.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     init = sub.add_parser("init")
     init.add_argument("name", nargs="?")
     init.add_argument("--create", action="store_true")
@@ -118,8 +139,20 @@ def parser():
     build.add_argument("-f", "--file")
     build.add_argument("-t", "--tag")
     build.add_argument("--template", choices=["python", "cuda"])
-    for name in ["sbatch", "srun"]:
+    for name in ["sbatch", "srun", "salloc"]:
         q = sub.add_parser(name, parents=[option_parser()], allow_abbrev=False)
+        if name == "srun":
+            q.add_argument(
+                "--pty",
+                action="store_true",
+                help="Run a command in an interactive allocation through SSH",
+            )
+        if name == "salloc":
+            q.add_argument(
+                "--no-shell",
+                action="store_true",
+                help="Keep the allocation for SSH/VS Code without launching a submit-host shell",
+            )
         if name == "sbatch":
             output = q.add_mutually_exclusive_group()
             output.add_argument(
@@ -132,6 +165,15 @@ def parser():
                 help="Print the submission receipt as JSON",
             )
         q.add_argument("workload", nargs=argparse.REMAINDER)
+    job = sub.add_parser("job", help="Connect to an owned interactive allocation")
+    jobs = job.add_subparsers(dest="action", required=True)
+    connect = jobs.add_parser("connect")
+    connect.add_argument("id", help=JOB_REFERENCE_HELP)
+    connect.add_argument(
+        "--ssh-config",
+        action="store_true",
+        help="Register an SSH/VS Code target on this machine",
+    )
     for name in ["squeue", "sacct", "sstat", "sinfo"]:
         q = sub.add_parser(name, add_help=name != "squeue")
         q.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
@@ -143,6 +185,11 @@ def parser():
                 help="Comma-separated Slurm codes or column names; prefix - for descending (use --sort=-FIELD)",
             )
         if name == "squeue":
+            q.add_argument(
+                "--full-ids",
+                action="store_true",
+                help="Show full job UIDs instead of unique prefixes (minimum five characters)",
+            )
             q.add_argument("--help", action="help", help="Show this help message")
             q.add_argument(
                 "-h", "--noheader", action="store_true", help="Omit the column header"
@@ -173,7 +220,12 @@ def parser():
                 help="Maximum monitoring sample age (default: %(default)s seconds)",
             )
         else:
-            q.add_argument("-j", "--jobs", required=name == "sstat")
+            q.add_argument(
+                "-j",
+                "--jobs",
+                required=name == "sstat",
+                help=JOB_REFERENCE_HELP + "; comma-separated references accepted",
+            )
             if name == "squeue":
                 q.description = "Active jobs from readable Core projects and unit monitoring. N/A means unknown; UNK rows account for unidentified GPU use."
                 q.add_argument(
@@ -256,9 +308,9 @@ def parser():
     q.add_argument("--project", default=argparse.SUPPRESS)
     q.add_argument("show", choices=["show"])
     q.add_argument("kind", choices=["job"])
-    q.add_argument("id")
+    q.add_argument("id", help=JOB_REFERENCE_HELP)
     q = sub.add_parser("scancel")
-    q.add_argument("ids", nargs="+", metavar="JOB_ID")
+    q.add_argument("ids", nargs="+", metavar="JOB_ID", help=JOB_REFERENCE_HELP)
     q.add_argument(
         "--project", default=argparse.SUPPRESS, help="Restrict lookup to one project"
     )
@@ -309,7 +361,23 @@ def parser():
         q.add_argument(
             "--session-volume",
             type=quantity,
-            help="Create workflow-held RWX storage of this size, backed up to S3",
+            help="New workflow-held RWX volume size (e.g. 100G or 250G; default 100 GiB for managed hosts). Existing volumes are not resized",
+        )
+        q.add_argument(
+            "--dockerfile",
+            help="Build this compatible environment Dockerfile before starting",
+        )
+        q.add_argument("--context", default=".", help="Build context for --dockerfile")
+        q.add_argument(
+            "--no-ssh-config",
+            action="store_true",
+            help="Generate an alias without installing its SSH Include",
+        )
+        q.add_argument(
+            "--wait-timeout",
+            type=float,
+            default=180,
+            help="Seconds to wait for host readiness",
         )
         q.add_argument("--with-vscode", action="store_true")
         q.add_argument(
@@ -353,13 +421,13 @@ def parser():
             )
         f.add_argument("-r", "--recursive", action="store_true")
         f.add_argument("-f", "--follow", action="store_true")
-        f.add_argument("--job")
+        f.add_argument("--job", help=JOB_REFERENCE_HELP)
         f.add_argument("-n", "--lines", type=int, default=10)
-    f = fs.add_parser("find", help="Find paths using saved metadata only")
+    f = fs.add_parser("find", help="Find workspace paths by name and type")
     f.add_argument("path", nargs="?", default=".")
     f.add_argument("--name", "-name", default="*")
     f.add_argument("--type", "-type", choices=["f", "d", "l"])
-    f = fs.add_parser("du", help="Logical regular-file bytes from saved metadata")
+    f = fs.add_parser("du", help="Logical regular-file bytes from workspace metadata")
     f.add_argument("path", nargs="?", default=".")
     f.add_argument("-s", "--summarize", action="store_true")
     for name in ["upload", "download", "cp", "mv"]:
@@ -403,14 +471,36 @@ def parser():
             default=argparse.SUPPRESS,
             help="Machine-readable result",
         )
+    if remote:
+        allowed = {
+            "login",
+            "logout",
+            "sbatch",
+            "srun",
+            "salloc",
+            "job",
+            "status",
+            "squeue",
+            "sinfo",
+            "sacct",
+            "sstat",
+            "scontrol",
+            "scancel",
+        }
+        for name in set(sub.choices) - allowed:
+            del sub.choices[name]
+        sub._choices_actions[:] = [
+            action for action in sub._choices_actions if action.dest in allowed
+        ]
+        p.description = "Slurm commands for this Atlas login host"
     p.atlas_commands = tuple(sub.choices)
-    p.atlas_file_commands = tuple(fs.choices)
+    p.atlas_file_commands = () if remote else tuple(fs.choices)
     return p
 
 
 def request(args, script=None):
     data = parse_request(
-        script, name=Path(args.workload[0]).name if args.workload else "srun"
+        script, name=Path(args.workload[0]).name if args.workload else args.command
     ).to_dict()
     for field in dataclasses.fields(Request):
         if hasattr(args, field.name):
@@ -478,6 +568,22 @@ COMMAND_HANDLERS = {
 
 
 def dispatch(a, core):
+    if config.remote_interface() and a.command not in (
+        "sbatch",
+        "srun",
+        "salloc",
+        "job",
+        "status",
+        "squeue",
+        "sinfo",
+        "sacct",
+        "sstat",
+        "scontrol",
+        "scancel",
+    ):
+        raise AtlasError(
+            "This login host provides Slurm commands; use the local CLI for setup and file utilities"
+        )
     from .sorting import selected_order, sort_rows
 
     order = selected_order(a)
@@ -522,6 +628,15 @@ def dispatch(a, core):
     for key in ["project", "image", "workspace"]:
         if getattr(a, key, None):
             choices[key] = getattr(a, key)
+    from .job_ids import expand_last
+
+    latest_ssh = a.command == "job" and a.id == "@last" and a.ssh_config
+    if not latest_ssh:
+        a = expand_last(a, core, choices)
+    if a.command == "status":
+        from .status import status_info
+
+        return status_info(a, core, choices)
     if a.command == "storage":
         from .storage_commands import storage_command
 
@@ -529,7 +644,12 @@ def dispatch(a, core):
     if a.command in ("host", "vscode"):
         from .remote_sessions import host_command
 
-        return host_command(a, core, choices)
+        result = host_command(a, core, choices)
+        if isinstance(result, dict) and result.get("ssh_alias") and not a.no_ssh_config:
+            from .editor_settings import configure
+
+            configure(result["ssh_alias"])
+        return result
     if a.command in COMMAND_HANDLERS:
         result = COMMAND_HANDLERS[a.command](a, core, choices)
         if order:
@@ -537,6 +657,39 @@ def dispatch(a, core):
             result[collection] = sort_rows(result[collection], order)
         return result
     service = Service(core, choices)
+    if a.command == "job":
+        from .interactive import attach, connect
+
+        if a.ssh_config:
+            if latest_ssh:
+                from .last_ssh import register
+
+                target = register(service)
+            else:
+                target = connect(service, a.id, install=True)
+            from .editor_settings import configure
+
+            configure(target["alias"])
+            if a.json:
+                return {
+                    "ssh_alias": target["alias"],
+                    "ssh_config": target["config"],
+                    "workspace": target.get("workspace"),
+                }
+            print("SSH target configured: " + target["alias"])
+            print("SSH: ssh " + target["alias"])
+            print("VS Code: Remote-SSH: Connect to Host… → " + target["alias"])
+            return None
+        return attach(service, a.id, [])
+    if a.command in ("salloc", "srun"):
+        import os
+
+        if a.command == "salloc" or a.pty or os.environ.get("ATLAS_ALLOCATION_ID"):
+            from .interactive import run_allocation
+
+            if a.command == "srun" and not a.workload:
+                raise AtlasError("srun requires a command")
+            return run_allocation(a, service, request(a))
     if a.command == "build":
         name = a.tag or choices.get("image")
         if not name:
@@ -600,9 +753,11 @@ def main(argv=None):
                                 for k in ["project", "image", "workspace"]
                             )
                         )
-                        + " [file:"
-                        + prompt_directory(c)
-                        + "]> "
+                        + (
+                            "> "
+                            if config.remote_interface()
+                            else " [file:" + prompt_directory(c) + "]> "
+                        )
                     )
                 except AtlasError:
                     prompt = "atlas> "
@@ -636,7 +791,12 @@ def main(argv=None):
         if args.command == "logout":
             from .auth import logout_command
 
-            result = logout_command()
+            if args.host:
+                from .host_login import logout
+
+                result = logout(args, Core())
+            else:
+                result = logout_command()
         elif args.command == "login":
             from .auth import login_command
 
@@ -657,7 +817,20 @@ def main(argv=None):
         if isinstance(result, int):
             return result
         if result is not None:
-            if args.command == "sbatch" and not args.json:
+            if args.command == "status" and not args.json:
+                from .human_output import text
+
+                print("Project:   " + text(result["project"]))
+                print("Workspace: " + text(result["workspace"]) + "\n")
+                display(
+                    result["components"],
+                    columns={
+                        "component": "COMPONENT",
+                        "status": "STATUS",
+                        "details": "DETAILS",
+                    },
+                )
+            elif args.command == "sbatch" and not args.json:
                 print("Submitted batch job " + result["job_id"])
             elif args.command == "login" and not args.json:
                 login_display.render(result)
@@ -711,6 +884,14 @@ def main(argv=None):
                         }
                         for row in result["jobs"]
                     ]
+                    if args.command == "squeue" and not args.full_ids:
+                        from .job_ids import display_ids
+
+                        short = display_ids(result["jobs"])
+                        rows = [
+                            {**row, "id": short.get(row["id"], row["id"])}
+                            for row in rows
+                        ]
                     display(rows, columns=columns, no_header=args.noheader)
                     for warning in result["warnings"]:
                         print("atlas: " + warning, file=sys.stderr)

@@ -50,6 +50,67 @@ class RunnerTests(unittest.TestCase):
             )
             self.assertNotEqual(invalid.returncode, 0)
 
+    def test_clean_interactive_exit_after_cancel_is_not_completed(self):
+        """The SSH service can see scancel before the supervisor polls it."""
+        import subprocess
+        import threading
+        from unittest.mock import Mock
+
+        objects = MemoryObjects()
+        catalogue = Catalogue(objects)
+        catalogue.change(
+            lambda state: state["images"].update({"image": {"current": "v1"}})
+        )
+        workspace = catalogue.workspace("main", "image", True)
+        catalogue.change(
+            lambda state: state["jobs"].update(
+                {"job": {"id": "job", "workspace": workspace, "signals": []}}
+            )
+        )
+        original_popen = subprocess.Popen
+        original_thread = threading.Thread
+
+        def delayed_control(*args, **kwargs):
+            # Simulate the control thread not reaching its next poll in time.
+            if getattr(kwargs.get("target"), "__name__", "") == "control":
+                return Mock()
+            return original_thread(*args, **kwargs)
+
+        def service_exit(command, **kwargs):
+            process = original_popen([sys.executable, "-c", "pass"], **kwargs)
+            original_wait = process.wait
+
+            def wait(*args, **options):
+                code = original_wait(*args, **options)
+                catalogue.change(lambda state: state["jobs"]["job"].update(cancel=True))
+                return code
+
+            process.wait = wait
+            return process
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch("slurm_atlas.runner.object_store", return_value=objects),
+            patch("slurm_atlas.runner.threading.Thread", side_effect=delayed_control),
+            patch("slurm_atlas.runner.subprocess.Popen", side_effect=service_exit),
+        ):
+            code = run(
+                {
+                    "id": "job",
+                    "workspace": workspace,
+                    "root": root,
+                    "project": "test",
+                    "request": Request().to_dict(),
+                    "interactive": {"jump_host": "test-host"},
+                    "argv": ["unused"],
+                }
+            )
+        saved = json.loads(objects.get("jobs/job.json")[0])
+        self.assertEqual(code, 130)
+        self.assertEqual(saved["script_exit"], 0)
+        self.assertEqual(saved["state"], "CANCELLED")
+        self.assertEqual(saved["exit_code"], 130)
+
     def test_event_decoding_handles_record_and_chunk_boundaries(self):
         from slurm_atlas.events import decode
 

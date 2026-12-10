@@ -154,3 +154,159 @@ Changing a saved project's writable host metadata is a trust-sensitive action;
 this feature assumes trusted project collaborators. VS Code extensions execute
 with the host identity and its Atlas permissions. Authentication and plugin
 configuration on your laptop are not automatically installed in the host.
+
+
+### Managed SSH aliases and persistent HOME
+
+Short host startup registers an owner-scoped SSH alias under `~/.ssh/atlas/` and
+adds a single Include to the local SSH config. Existing content is preserved,
+updates are serialized and atomic, and the original config is backed up once.
+`--no-ssh-config` skips Include installation. Client keys are private local files;
+matching account/project/host restarts reuse their identity. A connection resolves
+the authenticated owner's current native service and refreshes the pinned public
+host key through authenticated project state, without disabling host-key checks.
+Aliases are bound to their owner; changing the SDK login does not grant access
+to the previous account's host. Existing project-metadata trust assumptions apply.
+
+Persistent user HOME is shared storage, not a credential vault. The runtime keeps
+native SDK configuration (`DH_CONFIG`), authorized SSH keys and server private keys
+outside it. User-written secrets, shell history and Git configuration inside HOME
+follow normal shared-project access and S3 backup retention. Never manually place
+credentials there. A Dockerfile controls changes outside shared storage.
+
+### Local operations on shared volumes
+
+Live file requests use the same pinned SSH host key and authenticated Atlas proxy
+as host connections, or an SDK-submitted CPU job mounting the verified claim.
+They do not require copying SDK tokens into shared storage. Requested transfer
+contents and result metadata use the project's existing S3 scope and permissions;
+project members with storage access remain trusted. Temporary transfer objects
+stay pinned during downloads and become eligible for normal garbage collection
+when the request finishes.
+
+Path operations refuse symlink-parent traversal, special files, replacement of
+the workspace root and changes to its identity marker. Directory transfers can
+leave partial destinations after interruption; failed forced replacements retain
+an explicit recovery backup. File-operation records protect volume release while
+execution is active or uncertain. A lost acknowledgement is not retried as a
+second mutation. Keep the volume if a checkpoint fails; successful filesystem
+writes do not imply that a fresh S3 recovery copy exists yet.
+
+### Desktop-assisted host monitoring login
+
+`atlas login --host NAME` creates a separate session in an isolated desktop
+browser. It does not load or overwrite the laptop's saved Grafana cookie. The
+host and laptop independently confirm their authenticated Core username and unit;
+the Grafana account must match before installation. Only the Grafana session
+cookie crosses pinned SSH, through stdin rather than arguments or environment.
+Host configuration records a non-secret public Core origin, while native Core
+traffic continues through the SDK's internal route. Grafana traffic remains
+same-origin HTTPS with certificate checks, no redirects and the existing Secure
+cookie copy/own-session rotation handling.
+
+The cookie lives in a serialized agent's process memory. Its Unix socket is in
+the private, user-owned host configuration directory (0700), has mode 0600, and
+exposes JSON reads/status/credential replacement/clear, never cookie export.
+Only the existing monitoring client can issue requests; caller-supplied headers
+or full URLs are not accepted. The only POST remains its own bounded rotation.
+Library source caches and startup locks contain no credential. The agent and
+remote installation process disable core dumps; logs report error types without
+raw errors or authentication headers.
+
+Memory-only storage is not protection against the host account or administrators
+inspecting process memory, swap, or a compromised runtime. Project shared-storage
+access alone does not expose the private socket or cookie. SSH/VS Code disconnects
+leave the agent running; container loss discards it. Logout clears the managed
+reference without promising secure physical erasure or server-side revocation.
+A lost login acknowledgement can leave a valid host session; check
+`atlas login --host NAME --status` before opening another browser.
+
+
+### Combined local and host login
+
+Plain local `atlas login` automatically includes only an owned READY host in the
+selected workspace. Explicit `--host NAME` overrides that choice. It does not
+send a credential to another project member's host. Existing valid sessions are
+reused, including normal cookie rotation, instead of replaced merely to connect
+the other side.
+
+When both sessions are missing, the browser keeps IdP state only within one
+bounded, non-persistent context. It closes the first Grafana page, clears exactly
+its host/path-scoped Grafana cookie, then follows the verified same-origin FBK
+provider link for the second session. It does not enter passwords, approve MFA,
+export IdP cookies, save browser state or bypass identity-provider requirements.
+The browser closes before either new credential is handed off. Distinct cookie
+values alone are insufficient evidence: authenticated own-session metadata must
+show different server session IDs. An unsupported/ambiguous response fails before
+the new pair is saved.
+
+The local cookie stays with the existing credential manager and the host cookie
+with the serialized private host agent. Raw session IDs and cookies are not
+included in command results or diagnostics. Partial host setup can leave a newly
+connected local session; checking status reconciles the actual host state without
+blindly repeating browser login. A lost acknowledgement does not justify sharing
+the local cookie with the host.
+
+## Shared workload environments
+
+Host submissions record only the selected environment kind, workspace-relative
+prefix, optional Python major/minor version and optional shared Conda manager
+path. The CLI does not export the host's PATH, tokens or arbitrary environment
+variables into the job record. Activation affects the workload subprocess, not
+the Atlas SDK/runner interpreter. Conda activation hooks execute environment code
+with job permissions; treat shared environments and their writers as trusted.
+Environment contents remain live shared files and may change between submission
+and execution. This is not package isolation from other trusted project members.
+
+## Interactive compute SSH access
+
+Interactive SSH is opt-in through `salloc` or `srun --pty`. Only the authenticated
+allocation owner can authorize another client public key or generate its managed
+connection. Every connecting machine keeps its own private key; the CLI does not
+copy laptop private keys onto the host, or host private keys into the shared HOME.
+Host-side SSH state uses the native account's private home even when `$HOME`
+points at shared storage. OpenSSH passwords and agent forwarding remain disabled.
+
+The CPU jump host admits forwarding only to addresses of owned running interactive
+jobs verified against Core's exact run/pod records, on the SSH application port.
+A private monitor refreshes the allowlist and reloads the SSH master without
+restarting existing sessions. Failed endpoint verification removes admission;
+existing connections can persist until their server/allocation ends. The job SSH
+server permits only loopback forwarding for VS Code/notebook services. No public
+compute service or public Jupyter port is created.
+
+SSH sessions have the allocation user's permissions, including access to the
+native SDK credentials supplied to that job by Atlas. Their private environment
+file preserves workload activation and native job credentials outside shared
+storage. Treat remote extensions, notebook code and project collaborators as
+trusted; this is not isolation between hostile users of a shared project.
+Application-level time enforcement relies on the job supervisor; a user who can
+alter or stop their own supervisor is outside that protection. Atlas's native
+container/queue deadlines remain independent. Unsaved editor buffers are not
+workspace files and cannot be backed up by this CLI.
+
+Native long-lived services select the SDK's renewable S3 web-identity flow when
+a role and readable token file are supplied by Atlas. They do not retain the
+initial temporary static S3 keys for their whole lifetime. Renewal uses the pinned
+DigitalHub SDK's STS implementation, with a small version-specific adapter; no
+profile, token file or global credential environment is rewritten. Static laptop
+credential behavior is unchanged. If role renewal fails, the operation fails
+rather than falling back to expired keys or weakening access checks.
+
+
+### Desktop Remote SSH setup
+
+SSH registration automatically updates detected local VS Code user settings.
+It installs a private launcher as `remote.SSH.path` and an automatically refreshed
+editor-only configuration as `remote.SSH.configFile`, sets the registered Atlas
+target's platform and private server installation parent, and retains unrelated
+settings and comments. The editor-only view excludes the managed network-backed
+`Match exec` entries; it does not modify the source SSH configuration. The view
+is private because a user's SSH configuration can itself contain sensitive
+ProxyCommand arguments. The launcher passes other SSH targets to the editor's
+original SSH executable; it does not replace the system SSH program. Actual
+latest-job connections still authenticate and verify per-job host keys, while
+configuration-only queries perform no network access. No cookie, token or
+private key is copied into editor preferences or the launcher. Settings backups
+are local private files and may contain unrelated sensitive editor settings;
+keep them out of source control. Re-register after moving the Python environment.

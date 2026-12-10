@@ -5,7 +5,6 @@ visibility, never permissions. All filtering happens after merging observations.
 """
 
 from datetime import datetime, timezone
-import re
 import time
 
 from digitalhub.utils.exceptions import ForbiddenError
@@ -14,6 +13,7 @@ from .capacity import count, profiles_by_partition
 from .errors import AtlasError
 from .inspection import accessible_runs
 from .service import Service, TERMINAL
+from .user_names import sanitize, owner_display
 
 
 STATES = {
@@ -58,17 +58,6 @@ def state_filter(value):
             raise AtlasError("Unknown job state: " + item)
         result.add(state_code(item))
     return result
-
-
-def sanitize(value):
-    """Match Core's label conversion; this cannot recover the original name."""
-    return re.sub(r"[^a-z0-9-]+", "", str(value).lower())
-
-
-def owner_display(owner):
-    if not owner:
-        return None
-    return sanitize(owner).removesuffix("fbkeu") or None
 
 
 def duration(seconds):
@@ -221,11 +210,13 @@ def core_rows(args, core, choices, profiles, now):
         try:
             # Queue inspection is read-only. Avoid reconciliation's per-job
             # refresh/log reads; the project run list supplies current states.
-            managed = Service(core, {**choices, "project": name}).catalogue.read()[
-                "jobs"
-            ]
+            snapshot = Service(core, {**choices, "project": name}).catalogue.read()
+            managed = snapshot["jobs"]
+            from .infrastructure import records
+
+            infrastructure = records(snapshot)
         except (AtlasError, ForbiddenError):
-            managed = {}
+            managed, infrastructure = {}, {}
         native_to_managed = {
             j["native_id"]: key for key, j in managed.items() if j.get("native_id")
         }
@@ -241,11 +232,12 @@ def core_rows(args, core, choices, profiles, now):
                 run["id"],
             )
             seen.add(key)
-            rows.append(
-                core_row(
-                    key, name, managed.get(key, {}), run, profiles, now, partitions
-                )
+            row = core_row(
+                key, name, managed.get(key, {}), run, profiles, now, partitions
             )
+            if run["id"] in infrastructure or key in infrastructure:
+                row["_infrastructure"] = True
+            rows.append(row)
         # Submission intents are visible even before Core acknowledges the run.
         for key, job in managed.items():
             if key not in seen:
@@ -278,6 +270,9 @@ def merge_rows(rows, observed):
 
 
 def matches(row, args, states):
+    if row.get("_infrastructure"):
+        return False
+
     def selected(value):
         return {s.strip() for s in value.split(",")} if value else set()
 
@@ -329,7 +324,14 @@ def queue_info(args, core, choices):
     observation = observe_queue(core, list(profiles.values()), now)
     rows = merge_rows(rows, observation["jobs"])
     rows.extend(observation["unidentified"])
-    rows = [r for r in rows if matches(r, args, states)]
+    import copy
+    from .job_ids import filter_rows
+
+    filtered_args = copy.copy(args)
+    filtered_args.jobs = None
+    rows = [row for row in rows if matches(row, filtered_args, states)]
+    if args.jobs:
+        rows = filter_rows([key.strip() for key in args.jobs.split(",")], rows)
     rows.sort(
         key=lambda r: (
             r.get("project") or "",

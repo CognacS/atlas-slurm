@@ -25,6 +25,7 @@ class CancellationLookup:
 
     def __init__(self, core, choices, project):
         self.core, self.choices = core, choices
+        self.restricted_project = project
         self.projects = (
             [project]
             if project
@@ -37,36 +38,174 @@ class CancellationLookup:
             ]
         )
         self.cache = {}
+        self.infrastructure = {}
+        self.inventory_errors = set()
 
-    def load(self, project):
+    def load(self, project, wanted=None):
         if project not in self.cache:
             try:
                 # Always check current Core permissions; no squeue denial cache.
                 runs = list(self.core.runs(project))
-                service, jobs, history_error = None, {}, None
+                service, history_error = None, None
                 try:
                     service = Service(self.core, {**self.choices, "project": project})
-                    jobs = service.jobs(history=True, reconcile=False)
+                    from .infrastructure import records
+
+                    self.infrastructure[project] = records(service.catalogue.read())
                 except ProjectStateMissing:
                     service = None
                 except Exception as exc:
                     history_error = exc
-                self.cache[project] = (runs, service, jobs, history_error)
+                    self.inventory_errors.add(project)
+                # None means workload history has not been requested yet.
+                self.cache[project] = (runs, service, None, history_error)
             except Exception as exc:
                 self.cache[project] = exc
         result = self.cache[project]
         if isinstance(result, Exception):
             raise result
-        return result
+        runs, service, jobs, history_error = result
+        if wanted in self.infrastructure.get(project, {}):
+            # Protection must not wait for every archived job to download.
+            return runs, service, {}, history_error
+        if jobs is None:
+            jobs = {}
+            if service is not None and history_error is None:
+                try:
+                    jobs = service.jobs(history=True, reconcile=False)
+                except ProjectStateMissing:
+                    service = None
+                except Exception as exc:
+                    history_error = exc
+                    self.inventory_errors.add(project)
+            self.cache[project] = (runs, service, jobs, history_error)
+        return runs, service, jobs, history_error
 
-    def find(self, wanted):
-        failures = []
+    def find_prefix(self, wanted):
+        from .job_ids import matches, select
+
+        candidates, targets, failures = [], {}, []
         for project in self.projects:
             try:
                 runs, service, jobs, history_error = self.load(project)
+            except ForbiddenError:
+                continue  # Unreadable projects are outside the actionable scope.
             except Exception as exc:
                 failures.append(error_text(exc))
                 continue
+            by_native = {
+                job["native_id"]: key
+                for key, job in jobs.items()
+                if job.get("native_id")
+            }
+            for run in runs:
+                alias = re.search(
+                    r"/atlas-job-([^/:]+):", (run.get("spec") or {}).get("function", "")
+                )
+                key = by_native.get(run["id"]) or (alias[1] if alias else run["id"])
+                if matches(wanted, key, run["id"]):
+                    row = {"id": key, "native_id": run["id"], "project": project}
+                    candidates.append(row)
+                    targets[(project, key)] = (
+                        project,
+                        key,
+                        jobs.get(key, {}),
+                        run,
+                        service if key in jobs else None,
+                    )
+            for key, job in jobs.items():
+                if (
+                    matches(wanted, key, job.get("native_id"))
+                    and (project, key) not in targets
+                ):
+                    candidates.append(
+                        {
+                            "id": key,
+                            "native_id": job.get("native_id"),
+                            "project": project,
+                        }
+                    )
+                    targets[(project, key)] = (project, key, job, None, service)
+            for key in self.infrastructure.get(project, {}):
+                if matches(wanted, key) and (project, key) not in targets:
+                    candidates.append({"id": key, "project": project})
+                    targets[(project, key)] = None
+            if history_error or project in self.inventory_errors:
+                failures.append("Project job history unavailable: " + project)
+        # Incomplete visibility cannot establish that a destructive prefix is unique.
+        if failures:
+            raise AtlasError(
+                "Cannot establish a unique job prefix; use a full UID. "
+                + "; ".join(dict.fromkeys(failures))
+            )
+        # A visible monitoring-only job must also participate in ambiguity
+        # checks. Its visibility never grants cancellation permission.
+        from .queue_monitoring import observe_queue
+        from .user_names import sanitize
+
+        observation = observe_queue(self.core, self.core.profiles())
+        for metric in observation["jobs"]:
+            if self.restricted_project and metric.get("project_label") != sanitize(
+                self.restricted_project
+            ):
+                continue
+            native = metric.get("native_id")
+            if not matches(wanted, metric["id"], native):
+                continue
+            if any(
+                target
+                and native in ((target[3] or {}).get("id"), target[2].get("native_id"))
+                for target in targets.values()
+            ):
+                continue
+            project = metric.get("project") or metric.get("project_label")
+            row = {"id": metric["id"], "native_id": native, "project": project}
+            candidates.append(row)
+            targets[(project, row["id"])] = None
+        row = select(wanted, candidates, required=True)
+        project, key = row["project"], row["id"]
+        target = targets[(project, key)]
+        protected = self.infrastructure.get(project, {}).get(key)
+        if not protected and target:
+            protected = self.infrastructure.get(project, {}).get(
+                (target[3] or {}).get("id")
+            )
+        if protected:
+            from .infrastructure import reject_cancel
+
+            reject_cancel(protected, project)
+        if target is None:
+            raise AtlasError(
+                "This ID has no accessible Core job; monitoring visibility does not grant cancellation permission"
+            )
+        if (
+            target[4] is None
+            and target[3]
+            and "/atlas-job-" in (target[3].get("spec") or {}).get("function", "")
+        ):
+            raise AtlasError(
+                "Managed job history unavailable; cannot safely cancel this job"
+            )
+        return target
+
+    def find(self, wanted):
+        from .job_ids import is_prefix, validate
+
+        validate(wanted)
+        if is_prefix(wanted):
+            return self.find_prefix(wanted)
+        failures = []
+        for project in self.projects:
+            try:
+                runs, service, jobs, history_error = self.load(project, wanted)
+            except Exception as exc:
+                failures.append(error_text(exc))
+                continue
+            protected = self.infrastructure.get(project, {}).get(wanted)
+            if protected:
+                from .infrastructure import reject_cancel
+
+                reject_cancel(protected, project)
             for key, job in jobs.items():
                 if wanted not in (key, job.get("native_id")):
                     continue
@@ -95,6 +234,10 @@ class CancellationLookup:
                 None,
             )
             if run:
+                if project in self.inventory_errors:
+                    raise AtlasError(
+                        "Cannot verify managed infrastructure protection; retry when project state is readable"
+                    )
                 function = (run.get("spec") or {}).get("function", "")
                 alias = re.search(r"/atlas-job-([^/:]+):", function)
                 if alias and alias[1] in jobs:

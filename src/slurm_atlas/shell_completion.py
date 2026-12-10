@@ -28,7 +28,9 @@ def shell_arguments(line):
     words = shlex.split(line)
     if words and words[0] == "help":
         words = [*words[1:], "--help"]
-    if words and words[0] in FILE_ALIASES:
+    from .config import remote_interface
+
+    if words and words[0] in FILE_ALIASES and not remote_interface():
         words.insert(0, "file")
     return words
 
@@ -44,23 +46,28 @@ class WorkspaceCompleter(Completer):
         except ValueError:
             return  # Unfinished quotes are edited manually, never guessed.
         complete_words = words[:-1] if word else words
+        from .config import remote_interface
+
         definitions = parser()
+        aliases = frozenset() if remote_interface() else FILE_ALIASES
         if not complete_words:
             candidates = sorted(
-                set(definitions.atlas_commands)
-                | FILE_ALIASES
-                | {"help", "exit", "quit"}
+                set(definitions.atlas_commands) | aliases | {"help", "exit", "quit"}
             )
             for candidate in candidates:
                 if candidate.startswith(word):
                     yield Completion(candidate, start_position=-len(word))
             return
-        if complete_words == ["file"]:
+        if complete_words[0] not in set(definitions.atlas_commands) | aliases | {
+            "help"
+        }:
+            return
+        if complete_words == ["file"] and "file" in definitions.atlas_commands:
             for candidate in definitions.atlas_file_commands:
                 if candidate.startswith(word):
                     yield Completion(candidate, start_position=-len(word))
             return
-        if complete_words[0] in FILE_ALIASES:
+        if complete_words[0] in aliases:
             complete_words = ["file", *complete_words]
         if (
             len(complete_words) < 2

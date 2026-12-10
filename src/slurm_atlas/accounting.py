@@ -305,7 +305,14 @@ def accounting_info(args, core, choices):
         warnings.append(
             f"{unknown_owners} record(s) have no verifiable owner and are excluded from your default view; --allusers includes accessible unknown-owner records"
         )
-    rows = [row for row in rows if matches(row, args, current_user, states)]
+    import copy
+    from .job_ids import filter_rows
+
+    filtered_args = copy.copy(args)
+    filtered_args.jobs = None
+    rows = [row for row in rows if matches(row, filtered_args, current_user, states)]
+    if args.jobs:
+        rows = filter_rows([key.strip() for key in args.jobs.split(",")], rows)
     rows.sort(
         key=lambda row: (
             row["created"] is None,

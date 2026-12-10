@@ -49,6 +49,9 @@ def step(argv):
 def run_step(argv):
     """Execute a sequential command within its parent job allocation."""
     p = argparse.ArgumentParser(prog="srun", allow_abbrev=False)
+    p.add_argument(
+        "--pty", action="store_true", help="Use the allocation's existing terminal"
+    )
     p.add_argument("-n", "--ntasks", type=int, default=1)
     p.add_argument("-N", "--nodes", type=int, default=1)
     p.add_argument("-c", "--cpus-per-task", type=int)
@@ -88,11 +91,9 @@ def run_step(argv):
 
 
 def object_store(config):
-    from digitalhub.stores.data.api import get_store
+    from .storage_credentials import sdk_client
 
-    return S3Objects(
-        get_store("s3://").get_s3_client(), config["bucket"], config["prefix"]
-    )
+    return S3Objects(sdk_client(renew_role=True), config["bucket"], config["prefix"])
 
 
 def run(config):
@@ -323,7 +324,11 @@ def run(config):
             except Exception:
                 pass
         if native and request["seconds"] and native < request["seconds"]:
-            raise AtlasError("Requested time exceeds verified native job limit")
+            if config.get("interactive"):
+                request["seconds"] = native
+                record({"request": request})
+            else:
+                raise AtlasError("Requested time exceeds verified native job limit")
 
         def admission(s):
             job = s["jobs"].get(job_id)
@@ -431,10 +436,49 @@ def run(config):
                 SLURM_JOB_NAME=request["name"],
                 PATH=str(runtime) + os.pathsep + env.get("PATH", ""),
             )
+            if config.get("home"):
+                from .user_home import prepare
+                from digitalhub.stores.client.common.config import get_client_config
+
+                user_home = prepare(root, config["home"])
+                if shared and config.get("workspace_name"):
+                    from .host_paths import aliases
+
+                    readable_root, user_home = aliases(
+                        config["storage"],
+                        config["image"],
+                        config["workspace_name"],
+                        config["owner"],
+                    )
+                    readable_cwd = readable_root / Path(cwd).resolve().relative_to(
+                        root.resolve()
+                    )
+                    env["PWD"] = str(readable_cwd)
+                    env["SLURM_SUBMIT_DIR"] = str(readable_cwd)
+                env["DH_CONFIG"] = str(get_client_config().config_ini_path)
+                env["DOTENV_WRITE"] = "false"
+                env["HOME"] = str(user_home)
+                env["PATH"] = (
+                    str(runtime)
+                    + os.pathsep
+                    + str(user_home / ".local/bin")
+                    + os.pathsep
+                    + os.environ.get("PATH", "")
+                )
             command = config.get("argv") or [
                 str(script),
                 *config.get("script_args", []),
             ]
+            if config.get("interactive"):
+                command = [
+                    sys.executable,
+                    "-I",
+                    "/shared/atlas_bootstrap.py",
+                    "--atlas-interactive",
+                ]
+            from .workload_environment import apply
+
+            env, command = apply(root, config.get("workload_environment"), env, command)
             process[0] = subprocess.Popen(
                 command,
                 cwd=cwd,
@@ -476,6 +520,13 @@ def run(config):
                             pass
                     break
             script_code = process[0].wait()
+            if config.get("interactive"):
+                # The SSH service polls cancellation more often than this
+                # supervisor. It can exit cleanly before the control thread sees
+                # scancel; recheck before committing a successful completion.
+                current = catalogue.read()["jobs"].get(job_id)
+                if current is None or current.get("cancel") or current.get("fenced"):
+                    request_stop("CANCELLED")
             execution_done.set()
             periodic_stop.set()
             # Finish an in-flight periodic save before the final capture. The

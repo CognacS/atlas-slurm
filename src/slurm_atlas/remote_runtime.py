@@ -125,13 +125,34 @@ def serve(settings):
         backup = SharedBackup(catalogue, workspace, root, writer)
         backup.start()
         home = Path.home()
+        working_home, working_root = home, root
+        if settings.get("persistent_home"):
+            from .host_paths import aliases
+
+            working_root, working_home = aliases(
+                settings["storage"],
+                settings["image"],
+                settings["workspace_name"],
+                settings["owner"],
+            )
+        # HOME may be shared, but SDK refreshes and native SSH identities are not.
+        from digitalhub.stores.client.common.config import get_client_config
+
+        sdk_configuration = str(get_client_config().config_ini_path)
         session_configuration = home / ".config/slurm-atlas/session.json"
+        session_configuration.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        session_configuration.parent.chmod(0o700)
         config.write(
             {
                 "project": settings["project"],
                 "image": settings["image"],
                 "workspace": settings["workspace_name"],
                 "remote_host": key,
+                **(
+                    {"revision": settings["revision"]}
+                    if settings.get("revision")
+                    else {}
+                ),
             },
             session_configuration,
         )
@@ -141,9 +162,13 @@ def serve(settings):
         import shlex
         import sys
 
-        path = (
-            str(home / ".local/bin")
-            + ":/opt/atlas-runtime/bin:/usr/local/bin:/usr/bin:/bin"
+        path = ":".join(
+            (
+                str(home / ".local/bin"),
+                str(working_home / ".local/bin"),
+                os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "/opt/atlas-runtime/bin",
+            )
         )
         private_text(
             home / ".ssh/environment",
@@ -152,37 +177,86 @@ def serve(settings):
             + path
             + "\nATLAS_CONFIG_FILE="
             + str(session_configuration)
-            + "\nDOTENV_WRITE=false\n",
+            + "\nDOTENV_WRITE=false\nDH_CONFIG="
+            + sdk_configuration
+            + "\nHOME="
+            + str(working_home)
+            + "\nVSCODE_AGENT_FOLDER="
+            + str(home / ".vscode-server")
+            + "\n",
         )
         for name in (
             "sbatch",
             "srun",
+            "salloc",
             "squeue",
             "sinfo",
             "sacct",
             "sstat",
             "scontrol",
             "scancel",
+            "atlas",
         ):
             executable = home / ".local/bin" / name
             private_text(
                 executable,
-                '#!/bin/sh\ncase "$PWD/" in '
+                '#!/bin/sh\ncase "$(pwd -P)/" in '
                 + shlex.quote(str(root) + "/")
                 + "*) ;; *) cd "
-                + shlex.quote(str(root))
+                + shlex.quote(str(working_root))
                 + " || exit 1 ;; esac\nexec "
                 + shlex.quote(sys.executable)
                 + " -m slurm_atlas "
-                + name
+                + (name if name != "atlas" else "")
                 + ' "$@"\n',
             )
             executable.chmod(0o700)
         startup = (
-            "export PATH=" + shlex.quote(path) + "\ncd " + shlex.quote(str(root)) + "\n"
+            "export PATH="
+            + shlex.quote(path)
+            + "\ncd "
+            + shlex.quote(str(working_root))
+            + "\n"
         )
         private_text(home / ".bash_profile", startup)
         private_text(home / ".bashrc", "export PATH=" + shlex.quote(path) + "\n")
+        if working_home != home:
+            # Seed standard shell files once, preserving later user edits.
+            defaults = {
+                ".bash_profile": '[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"\ncd '
+                + shlex.quote(str(working_root))
+                + "\n",
+                ".bashrc": "# Persistent user shell configuration.\n",
+            }
+            for name, content in defaults.items():
+                destination = working_home / name
+                try:
+                    with destination.open("x") as stream:
+                        stream.write(content)
+                except FileExistsError:
+                    pass
+        if working_home != home:
+            from .user_home import install_shell
+
+            install_shell(
+                home,
+                working_home,
+                root,
+                appearance={
+                    "owner": settings["owner"],
+                    "host": record.get("name", "login"),
+                    "project": settings["project"],
+                    "workspace": str(working_root),
+                },
+            )
+            from .user_home import install_terminal_settings
+
+            skipped_settings = install_terminal_settings(home)
+            update(
+                workspace_path=str(working_root),
+                home_path=str(working_home),
+                terminal_settings_manual=skipped_settings,
+            )
         host_key = home / ".ssh/host_ed25519"
         if not host_key.exists():
             subprocess.run(
@@ -196,6 +270,10 @@ def serve(settings):
             **os.environ,
             "PATH": path,
             "ATLAS_CONFIG_FILE": str(session_configuration),
+            "HOME": str(working_home),
+            "DH_CONFIG": sdk_configuration,
+            "DOTENV_WRITE": "false",
+            "VSCODE_AGENT_FOLDER": str(home / ".vscode-server"),
         }
         if settings.get("vscode"):
             children.append(
@@ -206,12 +284,16 @@ def serve(settings):
                         "127.0.0.1:8080",
                         "--auth",
                         "none",
-                        str(root),
+                        "--user-data-dir",
+                        str(home / ".code-server-private"),
+                        "--extensions-dir",
+                        str(working_home / ".local/share/code-server/extensions"),
+                        str(working_root),
                     ],
-                    cwd=root,
+                    cwd=working_root,
                     env=server_environment,
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stderr=None,
                 )
             )
         if settings.get("transport") == "websocket":
@@ -231,8 +313,15 @@ def serve(settings):
         )
         time.sleep(0.5)
         if any(child.poll() is not None for child in children):
+            failed = [
+                Path(str(child.args[0])).name + ":" + str(child.returncode)
+                for child in children
+                if child.poll() is not None
+            ]
             raise AtlasError(
-                "SSH/editor process failed to start; inspect the server image"
+                "SSH/editor process failed to start ("
+                + ", ".join(failed)
+                + "); inspect native logs"
             )
         # Record public identity only. No private keys, runtime tokens or cookies
         # are emitted in logs or stored in the shared catalogue.
@@ -291,6 +380,9 @@ def serve(settings):
                         ):
                             continue
                     active.append(job)
+                from .shared_workspace import active_operations
+
+                active.extend(active_operations(catalogue.read(), workspace))
                 update(state="DRAINING", active_jobs=len(active))
                 if not active and drain_ticket is None:
                     drain_ticket = backup.request()

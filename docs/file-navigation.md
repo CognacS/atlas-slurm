@@ -71,3 +71,28 @@ Upload source and download destination remain host paths, relative to the host w
 Simple successful cd/mkdir/cp/mv/rm operations are quiet. Transfers print a readable result. Conflict lists/resolutions and snapshots have readable output, including UTC snapshot dates. Explicit JSON is preserved for automation: for example `atlas file ls --json`, `atlas file pwd --json`, `atlas image list --json`, or a global `atlas --json ...`. cat/tail and srun remain byte-stream commands rather than JSON tables. Default non-streaming dictionary results, including build/image/workspace details, use labeled human-readable fields.
 
 See [security](security.md) and [interactive shell](interactive-shell.md).
+
+## Live shared workspaces
+
+The commands above also work locally against verified shared-volume workspaces.
+An available owned login host handles requests over SSH; otherwise Atlas starts a
+temporary CPU helper on the same volume. No extra persistent host is required.
+Listings and reads reflect current live files, including changes not yet backed
+up to S3. Tab completion remains a saved-metadata hint and may lag live changes;
+pressing Tab never starts a helper. See [CLI interfaces](modes.md) for lifecycle
+and checkpoint behavior.
+
+Symlink entries can be listed, copied and removed, but their targets are never
+traversed. The workspace identity marker and `.atlas-transfer-` staging names are
+reserved. File uploads/copies are verified in private staging before installation.
+Regular files use atomic no-clobber publication. Directory copies use exclusive
+directory creation because the deployed filesystem does not support the exclusive
+rename operation used by some local filesystems. An interrupted directory transfer
+can leave a partial destination. If a forced replacement fails, its original is
+retained in a named `.atlas-backup-...` sibling; inspect that backup before retrying.
+Recovery backups remain visible and are included in subsequent checkpoints.
+
+A temporary helper has a ten-minute operation/startup safety bound and is stopped
+after use. This is a tool timeout, not a cluster capacity or quota. Very large
+transfers may need ordinary host-side tools instead. On a running host, successful
+file changes request a backup but do not wait for the periodic checkpoint to finish.

@@ -55,8 +55,6 @@ class Core:
         return self.dh.get_project(name)
 
     def objects(self, project, create=False):
-        from digitalhub.stores.data.api import get_store
-
         try:
             artifact = self.dh.get_artifact("slurm-atlas-state", project=project)
         except Exception as exc:
@@ -88,8 +86,11 @@ class Core:
         uri = urlparse(artifact.spec.path)
         if uri.scheme != "s3":
             raise AtlasError("Atlas project state requires S3 artifact storage")
+        from .config import remote_interface
+        from .storage_credentials import sdk_client
+
         return S3Objects(
-            get_store("s3://").get_s3_client(),
+            sdk_client(renew_role=remote_interface()),
             uri.netloc,
             uri.path.lstrip("/").rsplit("/", 1)[0] + "/atlas",
         )

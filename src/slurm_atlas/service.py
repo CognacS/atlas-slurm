@@ -14,10 +14,11 @@ from . import bundle
 from .build import package, validate
 from .errors import AtlasError, ConcurrentUpdate
 from .core import authenticated_username
-from .resources import resolve, image_repository
+from .resources import resolve
 from .script import Request, output_path, destinations
 from .store import encoded
 from .workspace import Catalogue, identity
+from .user_home import location as user_home_location
 
 TERMINAL = {
     "COMPLETED",
@@ -175,13 +176,29 @@ class Service:
 
             self.catalogue.change(retire)
 
-    def submit(self, request, script=None, argv=None, script_args=()):
+    def submit(
+        self,
+        request,
+        script=None,
+        argv=None,
+        script_args=(),
+        interactive=None,
+        image_ref=None,
+    ):
         """Validate first, then record intent before a potentially ambiguous API call."""
         workspace = self.selected_workspace(create=True)
         key = identity()
         config = self.config
         saved_workspace = self.catalogue.read()["workspaces"][workspace]
         storage = saved_workspace.get("storage")
+        if interactive:
+            from .interactive import limited
+
+            request = limited(request)
+            if script is not None or (storage or {}).get("kind") != "shared":
+                raise AtlasError(
+                    "Interactive allocations require shared storage and cannot use sbatch"
+                )
         if storage and storage.get("kind") == "shared" and not storage.get("verified"):
             raise AtlasError(
                 "Shared workspace storage must be verified by a connected host before submission"
@@ -200,6 +217,16 @@ class Service:
             from .shared_workspace import execution_directory
 
             cwd = execution_directory(root, Path.cwd())
+        environment = None
+        if config.get("remote_host"):
+            from .workload_environment import capture
+
+            if (storage or {}).get("kind") == "shared":
+                environment = capture(root)
+            else:
+                raise AtlasError(
+                    "Host environment inheritance requires a shared workspace"
+                )
         from .selection import select
 
         mapping = select(request, self.core, config)
@@ -208,6 +235,7 @@ class Service:
                 output_path(pattern, key, root)
 
         owner = authenticated_username(self.core)
+        checked_heads = {}
 
         def intent(s):
             w = s["workspaces"][workspace]
@@ -228,7 +256,12 @@ class Service:
                 raise AtlasError(
                     "Workspace host is draining; new jobs are blocked until shutdown completes"
                 )
-            if self.catalogue.manifest(w["head"])["conflicts"]:
+            # Manifests are immutable. Re-reading a large one on every CAS retry
+            # can starve submission behind the host's periodic heartbeats.
+            head = w["head"]
+            if head not in checked_heads:
+                checked_heads[head] = self.catalogue.manifest(head)["conflicts"]
+            if checked_heads[head]:
                 raise AtlasError("WORKSPACE_CONFLICT: resolve before submission")
             image = s["images"][w["image"]]
             revision = config.get("revision") or image["current"]
@@ -239,9 +272,10 @@ class Service:
                 "id": key,
                 "owner": owner,
                 "workspace": workspace,
+                "workspace_name": w["name"],
                 "image": w["image"],
                 "revision": revision,
-                "image_ref": record["image"],
+                "image_ref": image_ref or record["image"],
                 "request": request.to_dict(),
                 "state": "SUBMITTING",
                 "created": time.time(),
@@ -251,7 +285,12 @@ class Service:
                 "execution_started": False,
                 "root": root,
                 "cwd": cwd,
+                "workload_environment": environment,
+                **({"interactive": interactive} if interactive else {}),
                 "storage": storage,
+                "home": user_home_location(root, owner)
+                if (storage or {}).get("persistent_home")
+                else None,
                 "profile": mapping["profile"],
                 "selection": mapping.get("selection"),
                 "output_paths": destinations(
@@ -318,6 +357,21 @@ class Service:
         return key
 
     def cancel(self, key, force=False):
+        from .infrastructure import records, reject_cancel
+
+        protected = records(self.catalogue.read()).get(key)
+        if protected:
+            reject_cancel(protected, self.config["project"])
+        current = self.job(key)
+        jump = (current or {}).get("interactive", {}).get("jump_host")
+        if jump and self.config.get("remote_host") != jump:
+            host = self.catalogue.read().get("hosts", {}).get(jump)
+            if host and host.get("state") == "READY" and not host.get("cancel"):
+                from .interactive_host import operation
+
+                return operation(
+                    self, jump, host, "cancel", {"key": key, "force": force}
+                )
         # Correlate an ambiguous acknowledgement before deciding whether native
         # cancellation is available. Never release a live runner's writer pin.
         self.reconcile(only=key)
@@ -493,30 +547,19 @@ class Service:
             None,
         )
         self.core.wait(probe)
-        image_ref = None
+        from .image_verification import probe_reference
 
-        def find(value):
-            nonlocal image_ref
-            if isinstance(value, dict):
-                for key, x in value.items():
-                    if (
-                        key in ("imageID", "image_id")
-                        and isinstance(x, str)
-                        and "@sha256:" in x
-                    ):
-                        if image_repository(x) == image_repository(image):
-                            image_ref = x.removeprefix("docker-pullable://")
-                    elif isinstance(x, (dict, list)):
-                        find(x)
-            elif isinstance(value, list):
-                for x in value:
-                    find(x)
-
-        find(probe.to_dict())
-        if not image_ref:
+        result = self.objects.get("probes/" + candidate)
+        if not result or json.loads(result[0]).get("ok") is not True:
             raise AtlasError(
-                f"Candidate {candidate} built but immutable registry digest could not be verified; not published"
+                f"Candidate {candidate} validation probe did not confirm a usable empty workspace; not published"
             )
+        try:
+            image_ref = probe_reference(probe.to_dict(), image, probe.id)
+        except AtlasError as exc:
+            raise AtlasError(
+                f"Candidate {candidate} built but its immutable digest could not be verified: {exc}; not published"
+            ) from None
 
         def publish(s):
             if s["images"].get(name, {}).get("deleting"):

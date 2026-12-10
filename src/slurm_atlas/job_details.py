@@ -13,6 +13,7 @@ from .inspection import accessible_runs
 from .queue import core_row, duration, profile_map, state_code, sanitize
 from .resources import memory_size, numeric_quantity
 from .service import Service
+from .job_ids import is_prefix, matches as id_matches, select, validate
 
 RESOURCE_KEYS = {"cpu": "cpu", "memory": "memory", "gpu": "nvidia.com/gpu"}
 
@@ -125,6 +126,7 @@ def lookup_core(args, core, choices, profiles, warnings):
         core.projects(), key=lambda p: p.metadata.name != choices.get("project")
     )
     denied = []
+    candidates = []
     for project in projects:
         name = project.metadata.name
         if args.project and name != args.project:
@@ -149,6 +151,7 @@ def lookup_core(args, core, choices, profiles, warnings):
         by_native = {
             j["native_id"]: key for key, j in managed.items() if j.get("native_id")
         }
+        seen = set()
         for run in runs:
             key = by_native.get(run["id"]) or next(
                 (
@@ -164,16 +167,27 @@ def lookup_core(args, core, choices, profiles, warnings):
             ).get("function", ""):
                 # Core can recover the alias even if history is unavailable.
                 key = args.id
-            if args.id in (key, run["id"]):
-                return core_details(
+            if is_prefix(args.id) and run["id"] not in by_native:
+                alias = re.search(
+                    r"/atlas-job-([^/:]+):", (run.get("spec") or {}).get("function", "")
+                )
+                if alias:
+                    key = alias[1]
+            seen.add(key)
+            if id_matches(args.id, key, run["id"]):
+                row = core_details(
                     key, name, managed.get(key, {}), run, state, profiles, time.time()
-                ), denied
+                )
+                if not is_prefix(args.id):
+                    return row, denied
+                candidates.append(row)
         for key, job in managed.items():
-            if args.id in (key, job.get("native_id")):
-                return core_details(
-                    key, name, job, {}, state, profiles, time.time()
-                ), denied
-    return None, denied
+            if key not in seen and id_matches(args.id, key, job.get("native_id")):
+                row = core_details(key, name, job, {}, state, profiles, time.time())
+                if not is_prefix(args.id):
+                    return row, denied
+                candidates.append(row)
+    return select(args.id, candidates), denied
 
 
 def merge_monitoring(row, metric):
@@ -226,6 +240,7 @@ def merge_monitoring(row, metric):
 def show_job(args, core, choices):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", args.id):
         raise AtlasError("Pass one CLI or native Atlas job ID")
+    validate(args.id)
     profiles = {p["id"]: p for p in core.profiles()}
     warnings = []
     row, denied = lookup_core(args, core, choices, profiles, warnings)
@@ -237,16 +252,31 @@ def show_job(args, core, choices):
         or any(row["resource_limits"].get(key) is None for key in ("cpu", "memory"))
         or (row["resource_requests"].get("gpu") and not row.get("partition"))
     )
-    if active and incomplete:
+    if (active and incomplete) or is_prefix(args.id):
         from .queue_monitoring import observe_queue
 
         observed = observe_queue(core, list(profiles.values()), details=True)
         warnings.extend(observed["warnings"])
+        if is_prefix(args.id):
+            union = [row] if row else []
+            for metric in observed["jobs"]:
+                if args.project and metric.get("project_label") != sanitize(
+                    args.project
+                ):
+                    continue
+                if row and metric["native_id"] == row.get("native_id"):
+                    continue
+                if id_matches(args.id, metric["id"], metric.get("native_id")):
+                    union.append(metric)
+            select(args.id, union)  # Reject a Core/monitoring-only prefix collision.
         native_id = row["native_id"] if row else args.id
         candidates = [
             m
             for m in observed["jobs"]
-            if m["native_id"] == native_id
+            if (
+                m["native_id"] == native_id
+                or (row is None and id_matches(args.id, m["id"], m["native_id"]))
+            )
             and (not args.project or m.get("project_label") == sanitize(args.project))
         ]
         if len(candidates) == 1:

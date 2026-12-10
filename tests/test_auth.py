@@ -129,6 +129,9 @@ class LoginTests(unittest.TestCase):
         self.backend.start()
         self.addCleanup(self.backend.stop)
         self.core = core()
+        discovery = patch("slurm_atlas.host_login.selected_host", return_value=None)
+        discovery.start()
+        self.addCleanup(discovery.stop)
 
     def session(self, **kwargs):
         return auth.monitoring_session(self.core, root=self.root, **kwargs)
@@ -162,6 +165,36 @@ class LoginTests(unittest.TestCase):
         self.assertIn("rotated-secret", next(iter(self.keyring.values.values())))
         for path in self.root.glob("*.json"):
             self.assertNotIn("secret", path.read_text())
+
+    def test_preacquired_local_cookie_uses_normal_store_without_another_browser(self):
+        source = Mock(return_value="local-only-session")
+        active = client(cookie="local-only-session")
+        with (
+            patch.object(auth, "capture_cookie") as capture,
+            patch.object(auth, "MonitoringSession", return_value=active),
+        ):
+            with self.session(interactive=True, cookie_source=source):
+                pass
+        source.assert_called_once()
+        capture.assert_not_called()
+        self.assertIn("local-only-session", next(iter(self.keyring.values.values())))
+
+    def test_valid_local_session_never_consumes_a_new_cookie_source(self):
+        with (
+            patch.object(auth, "capture_cookie", return_value="existing"),
+            patch.object(
+                auth, "MonitoringSession", return_value=client(cookie="existing")
+            ),
+        ):
+            with self.session(interactive=True):
+                pass
+        source = Mock(side_effect=AssertionError("must reuse local session"))
+        with patch.object(
+            auth, "MonitoringSession", return_value=client(cookie="existing")
+        ):
+            with self.session(interactive=True, cookie_source=source):
+                pass
+        source.assert_not_called()
 
     def test_account_mismatch_does_not_persist_and_closes_client(self):
         wrong = client(login="bob")

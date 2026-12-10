@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from datetime import datetime, timezone
 
 from digitalhub.utils.exceptions import ForbiddenError
@@ -98,7 +99,11 @@ def resolve_jobs(args, core, choices, ids, warnings):
         managed = {}
         try:
             service = Service(core, {**choices, "project": name})
-            managed = service.jobs(history=False, reconcile=False)
+            from .job_ids import is_prefix
+
+            managed = service.jobs(
+                history=any(is_prefix(key) for key in ids), reconcile=False
+            )
             for key in ids:
                 if key not in managed:
                     item = service.objects.get("jobs/" + key + ".json")
@@ -124,14 +129,29 @@ def resolve_jobs(args, core, choices, ids, warnings):
                 ),
                 run["id"],
             )
-            if key not in ids and run["id"] not in ids:
+            from .job_ids import matches, is_prefix
+
+            if (
+                any(is_prefix(reference) for reference in ids)
+                and run["id"] not in by_native
+            ):
+                alias = re.search(
+                    r"/atlas-job-([^/:]+):", (run.get("spec") or {}).get("function", "")
+                )
+                if alias:
+                    key = alias[1]
+            if not any(matches(reference, key, run["id"]) for reference in ids):
                 continue
             seen.add(key)
             row = identity_row(key, name, managed.get(key, {}), run, current_user)
             if row:
                 rows.append(row)
         for key, job in managed.items():
-            if key in ids and key not in seen:
+            from .job_ids import matches
+
+            if key not in seen and any(
+                matches(reference, key, job.get("native_id")) for reference in ids
+            ):
                 row = identity_row(key, name, job, {}, current_user)
                 if row:
                     rows.append(row)
@@ -142,8 +162,14 @@ def statistics_info(args, core, choices):
     ids = selected_ids(args.jobs)
     warnings = []
     rows, denied = resolve_jobs(args, core, choices, ids, warnings)
-    found = {value for row in rows for value in (row["id"], row["native_id"])}
-    missing = [key for key in ids if key not in found]
+    from .job_ids import filter_rows, matches
+
+    rows = filter_rows(ids, rows)
+    missing = [
+        key
+        for key in ids
+        if not any(matches(key, row["id"], row.get("native_id")) for row in rows)
+    ]
     if not rows:
         raise AtlasError(
             "No owned accessible job matches the requested IDs; use atlas sacct for retained history"

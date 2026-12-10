@@ -7,6 +7,119 @@ Atlas's existing authenticated HTTPS proxy; no direct pod/NodePort route or bast
 is required for the verified deployment. Artifact workspaces remain the default
 and continue to work without a host.
 
+## Start from scratch
+
+Install the package in an isolated Python environment, then:
+
+```console
+atlas login
+atlas init
+atlas host start
+ssh atlas-PROJECT
+```
+
+Use the actual SSH alias printed by `start` in place of `atlas-PROJECT`. Start
+prepares a default Python/Git environment, an RWX session volume (100 GiB requested
+by default), and a browser editor. Initial image preparation can take several
+minutes; later starts reuse cached images. `--session-volume SIZE` changes the
+initial storage request; it is not a discovered cluster capacity or quota.
+
+Choose a different size when creating a volume, for example:
+
+```console
+atlas host start --session-volume 250G
+```
+
+`G` uses binary units here, so `100G` requests 100 GiB. The default applies only to
+new workflow-held volumes. Reconnecting to an existing host or reusing its claim
+retains that claim's actual size; `--session-volume` is not a resize command.
+Existing independently registered claims likewise retain their provisioned size.
+
+
+The host name defaults to `login`. Startup waits for READY and installs one
+managed Include in your local SSH config, preserving existing entries and a
+one-time `config.atlas-backup`. Individual aliases live under `~/.ssh/atlas/`.
+The alias survives replacement of the host. Running `atlas host start` again
+reuses your existing host rather than submitting another. Different accounts or
+clusters on the same laptop receive distinct managed entries; colliding alias
+names get a stable suffix. The SDK must be signed in as the alias's owner.
+
+Desktop VS Code: run **Remote-SSH: Connect to Host**, select the printed alias,
+and open the shared workspace path printed at startup. No recurring manual SSH
+config changes are needed. Browser editor: use `atlas host editor` and open its
+loopback URL while the tunnel is running. Linux/macOS clients support automatic
+SSH registration; Windows clients can use the browser editor. `--no-ssh-config`
+generates the entry without installing the Include for managed dotfile setups.
+
+Inside the connected host, use a normal shell:
+
+```console
+git clone REPOSITORY_URL
+cd repository
+sbatch train.slurm
+srun -c 1 python3 train.py
+squeue
+```
+
+Bash startup files load the private Atlas command setup, including in VS Code
+integrated terminals. Existing user shell configuration is preserved, with a
+one-time `.atlas-backup` beside each updated startup file. If an already-open
+terminal predates an update, open a new terminal or run `source ~/.bashrc`.
+
+Bare Slurm names are installed on the host. They launch independent allocations,
+using exactly the same live workspace and user home. They do not execute training
+on the login CPU. A running process still needs to save/flush data before another
+process reads it. Concurrent edits use normal shared-filesystem semantics.
+
+## Customize the environment
+
+The default is Python without CUDA/PyTorch. Build/select the supplied CUDA template
+or your compatible Dockerfile to use another environment:
+
+```console
+atlas build --template cuda -t training .
+atlas host start
+```
+
+Or, before starting a host:
+
+```console
+atlas host start --dockerfile Dockerfile --context .
+```
+
+Custom images follow the existing build contract: Linux amd64, a numeric non-root
+user and the Atlas runtime at `/opt/atlas-runtime/bin/python`. Start prepares and
+caches a Debian/Ubuntu-compatible host derivative with SSH, Git and the editor on
+top of the selected image. You do not select a separate server image. Compute jobs
+use the selected base environment; the host has the same base plus login tools.
+The host pins that compute revision for its session. Stop/restart to adopt a rebuilt
+environment. GPU allocations remain explicit in `sbatch`/`srun` resource requests.
+
+## Persistent user files and account ownership
+
+By default, each authenticated user gets a separate workspace in the project.
+Explicit `--workspace NAME` selects another workspace. Logical host names are scoped
+to the authenticated owner, so another project member's `login` does not collide
+with yours and cannot be stopped through your own name lookup. There is still
+one active backup-owning host per workspace: concurrent hosts on the same explicit
+workspace are refused. Project collaborators with storage access remain trusted;
+this is not a per-user filesystem security boundary.
+
+The host and jobs share an owner-specific HOME inside the workspace. Repositories,
+user configuration, virtual environments and data written there are retained and
+backed up. Native SSH server keys, Atlas session configuration and SDK credential
+refresh files stay in the host's private ephemeral directory. The SDK uses its
+supported `DH_CONFIG` setting to keep credentials outside the shared HOME. Do not
+manually store tokens/keys in the shared HOME; other trusted project members may
+have storage access. Code-server's private user data and the desktop VS Code
+server installation also stay ephemeral; browser editor extensions can persist.
+
+The volume does not persist the entire container root. OS-package changes and
+files elsewhere in the image require a Dockerfile. For a virtual environment on
+shared storage, activate it before submitting from the host. Both `srun` and
+`sbatch` automatically select that environment for their workload. You may also
+activate explicitly inside the script or invoke its Python executable directly.
+
 ## Why a host
 
 A reserved CPU service acts as a login machine. SSH opens its normal Linux shell;
@@ -23,7 +136,8 @@ container's own image/ephemeral layer and are not shared or retained.
 
 ## Prerequisites
 
-* An initialized project and a selected compute image.
+* An initialized project. A default compute environment is prepared automatically
+  by the short startup path; an existing image can be selected explicitly.
 * For the self-service route, request workflow-held storage with
   `--session-volume SIZE`. Atlas creates a project-authorized RWX filesystem; an
   Argo suspend node holds its owning workflow open without a compute keeper. The
@@ -50,7 +164,7 @@ missing mount fails instead of creating a misleading temporary workspace.
 After building the server image and selecting your compute image:
 
 ```console
-atlas host start login --server-image remote-login --session-volume 10G --with-vscode
+atlas host start login --server-image remote-login --session-volume 100G --with-vscode
 atlas host status login
 atlas host ssh-config login
 ```
@@ -195,7 +309,8 @@ Editor authentication is provided by the SSH tunnel. Do not expose port 8080 or
 forward the local listener onto a public interface. Any process/account on your
 client that can access its loopback port can use the forwarded editor while the
 tunnel is open; use a trusted client machine. The browser editor uses the
-host's CPU environment; GPU debugging inside a compute allocation is deferred.
+host's CPU environment. For GPU debugging and notebook kernels inside an allocation,
+use [interactive jobs](interactive-jobs.md) with desktop VS Code Remote-SSH.
 
 ## Authentication and security
 
@@ -203,13 +318,12 @@ Atlas injects its native Core access/refresh credentials into the runtime. These
 are carried into SSH child sessions through a mode-0600 environment file in the
 host's ephemeral private home, outside the shared mount. SDK refresh files use a
 restrictive process umask; optional dotenv credential export is disabled so it
-cannot write secrets into the workspace. No laptop token or Grafana
-cookie is uploaded. Core submission authentication was verified in a native CPU
-service. Grafana-dependent monitoring remains separate. The supplied headless host image
-has no browser/keyring login setup, so monitoring there is not yet provisioned;
-use the laptop CLI for monitoring. Do not copy cookies
-into a Dockerfile, source, shared files or shell history. Core-only commands remain
-usable when monitoring is unavailable. See [authentication](authentication.md).
+cannot write secrets into the workspace. No laptop Core token or existing laptop Grafana
+session is copied into shared storage. Core SDK refresh configuration remains
+private to the host service. For monitoring, run `atlas login --host login` on
+your laptop: it creates a separate Grafana session in host memory, with no
+browser or keyring dependency on the host. SDK-backed job commands also work
+when monitoring is unavailable. See [authentication](authentication.md).
 
 A generated client private key is unencrypted and kept in the user's private
 application-state directory (mode 0700 on Unix; key/config files mode 0600).
@@ -292,3 +406,167 @@ its catalogue intent. Inspect the host's recorded volume build/pipeline IDs and
 Core runs for that workflow before cleanup. An ambiguous timeout is not proof
 that storage was never created. The CLI retains the intent rather than deleting
 an uncertain volume automatically.
+
+## Shared host and file helper
+
+Local `atlas file` requests reuse an owned READY host over SSH when the client's
+SSH identity is available. Without that route, a temporary CPU helper mounts the
+same verified workspace claim. There is one filesystem implementation for both
+routes, and no separate persistent file-service allocation. Shared files can be
+accessed while a stopped host's retained volume owner is still running.
+
+New host builds automatically provide the [Slurm-only interface](modes.md).
+Normal local installations retain all commands. Already running host processes
+keep their original runtime until replacement: in particular, newly introduced
+backup/lifecycle bookkeeping is fully adopted by the next updated host runtime.
+No automatic restart interrupts an existing SSH or VS Code session.
+
+
+## Monitoring from the host
+
+After starting or replacing a host, run `atlas login` on your local computer.
+It automatically selects your ready host in the current workspace and connects
+only missing monitoring sessions. `atlas login --host login` is an explicit choice.
+When both sides need login, one browser workflow creates independent sessions. Host `squeue` then combines
+Core-accessible jobs with current unit-scoped monitoring observations, just like
+the local CLI. This does not grant visibility into other units or additional Core
+projects. Host `sinfo` and supported monitoring-backed job inspection also reuse
+the in-memory session. Check with `atlas login --host login --status` locally or
+`atlas login --status` inside the host. See [authentication](authentication.md).
+
+## Readable directories and terminal labels
+
+Hosts expose the existing shared files through readable aliases:
+
+```text
+/workspace/<image>/<workspace>
+/workspace/<image>/<workspace>/home/<username>
+```
+
+For example, `/workspace/atlas-default/work/home/scognolato` is the persistent
+user HOME. Automatically selected personal workspaces use the account name in the
+alias; their historical catalogue names stay unchanged. `atlas host start` and
+host status expose the preferred paths when available.
+
+These are relative symlinks to the original UUID-backed workspace and hashed
+home. Files are not moved or duplicated, old paths keep working, and both host
+and new compute jobs use the same contents. Tools requesting a physical path
+(`pwd -P`, `realpath`, or Python's `Path.resolve()`) can still show internal paths.
+Existing queued jobs retain their recorded canonical paths. Name collisions use
+a stable suffix instead of replacing existing files or another user's alias.
+
+An interactive host Bash prompt uses `username@host:directory$`, for example
+`scognolato@login:~/repository$`. This is the authenticated Atlas display name;
+the underlying SSH/Linux account and access rights are unchanged. The shell asks
+terminals to display `Atlas · PROJECT · HOST` as the tab/window title. No title
+escape sequences are written by noninteractive commands or on `TERM=dumb`.
+Custom shell settings loaded afterward can override these defaults.
+
+The host's VS Code Remote SSH and browser-editor settings use
+`"terminal.integrated.tabs.title": "${sequence}"`, following the
+[official VS Code terminal-title guidance](https://code.visualstudio.com/docs/terminal/appearance).
+Other settings are preserved, with a one-time backup when changed. Existing JSONC
+settings with comments are retained for manual editing rather than reformatted;
+`terminal_settings_manual` in host status identifies any skipped paths. Settings
+whose parent points outside the private host directory are also left unchanged.
+
+For an already-open terminal, open a fresh terminal or run `source ~/.bashrc`.
+In VS Code, open the readable workspace path when selecting a folder; previously
+opened folders can retain their old physical path in the Explorer. Shared-volume
+`atlas file` paths remain relative to the workspace root and retain their existing
+symlink-traversal restrictions; ordinary host shell tools can follow the aliases.
+
+## Package managers in new host images
+
+The managed host image includes Python/pip/venv plus **uv, Conda, mamba,
+micromamba, Poetry and pipx**. Conda and mamba come from the pinned
+[Miniforge distribution](https://conda-forge.org/download/). Manager installation
+prefixes are separate from `/opt/atlas-runtime`, so installing training packages
+does not change the CLI/SDK environment. Conda base is not automatically activated,
+and the image's existing `python3` remains the default interpreter.
+
+New interactive Bash shells define `conda activate`. Environments and package
+caches use the persistent user HOME, with conda-forge as the configured channel.
+For example:
+
+```console
+conda create -n training python=3.11
+conda activate training
+python -m pip install PACKAGE
+```
+
+Or use a venv at an explicit persistent path:
+
+```console
+uv venv ~/venvs/training --python python3
+uv pip install --python ~/venvs/training/bin/python PACKAGE
+source ~/venvs/training/bin/activate
+srun -c 1 python train.py
+sbatch train.sbatch
+```
+
+Host submissions record the active venv (`VIRTUAL_ENV`) or Conda environment
+(`CONDA_PREFIX`) as a path inside the shared workspace. Both `srun` and `sbatch`
+apply it to the workload, including commands in batch scripts. Conda activation
+uses the vendor's `run` command so environment activation hooks are honored.
+The Atlas runner and SDK keep their own interpreter. A nested venv takes precedence
+over an outer Conda environment. No active environment means the image default.
+Laptop environments and arbitrary host shell variables are never copied.
+
+The environment must exist in the shared workspace when the job starts. Keep it
+unchanged until queued/running jobs finish; this selects a live directory, not an
+immutable package snapshot. A venv's base Python must also be present and have a
+compatible major/minor version in the compute image. Native libraries still need
+compatible OS/ABI versions. Conda environments need a Conda or micromamba manager
+in the compute image, or a manager installed in shared storage. Failures produce
+an environment error rather than silently selecting the image's Python.
+This does not implement Slurm's general `--export` option.
+
+Micromamba users can explicitly initialize its shell hook with
+`eval "$(micromamba shell hook --shell bash)"` when needed.
+
+Poetry and pipx use their normal user-specific environment/cache locations under
+HOME. Their CLI executables and uv are installed in `/opt/atlas-tools`, not the
+SDK runtime. Installer versions and standalone-download checksums are recorded in
+`templates/install-host-tools.sh`; updating them changes the managed image's cache
+fingerprint. The template retains non-root operation and does not add sudo.
+
+An image rebuild does not replace a running container. Existing hosts retain their
+pinned environment until they are explicitly stopped and recreated; subsequent
+managed hosts use the rebuilt image. This avoids interrupting SSH/VS Code sessions
+or changing an environment beneath a running job.
+
+## Infrastructure health and lifecycle
+
+Run `atlas status` to see the login host and its volume keeper together. Use
+`atlas status NAME` to select another owned host, or `atlas status --json` for
+structured output including native IDs. The human view checks the native host
+state, SSH reachability and shared-workspace mount, plus the keeper's native
+state. It starts no helper jobs and does not change remote resource state.
+Unreachable or unverifiable checks are reported explicitly. A suspended keeper
+workflow can be healthy without running a compute container.
+
+Managed login hosts and volume keepers are infrastructure and do not appear in
+`squeue`. Ordinary CPU/GPU jobs and interactive allocations remain visible.
+Identification uses recorded native/CLI identities, never generated display
+names. `scancel` rejects infrastructure IDs, including with `--force` or
+`--quiet`. Use the local CLI's lifecycle commands instead:
+
+```bash
+atlas host status login
+atlas host stop login
+```
+
+Stopping the host retains the independently held workspace volume. Only use
+`atlas host release-volume login` when intentionally ending the volume's
+lifetime, after satisfying its existing stopped-host, job and backup checks.
+This protection belongs to this CLI; it does not change permissions in the
+official Atlas dashboard or SDK.
+
+Image validation pins the content actually run by the candidate's validation
+container. Container runtimes can report an older repository alias for identical
+contents; that alias alone does not mean the wrong image ran. The CLI verifies
+the requested probe container and pins its manifest digest under the requested
+repository. It does not publish an unverified mutable tag. After a CLI code
+update, start a new `atlas` command (or exit/reopen an existing `atlas` prompt);
+SSH and VS Code connections do not need to be restarted.

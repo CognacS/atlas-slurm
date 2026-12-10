@@ -93,3 +93,20 @@ def execution_directory(root, directory):
             "Execution directory must be an existing directory inside this workspace"
         )
     return str(path)
+
+
+def active_operations(state, workspace):
+    return [
+        record
+        for record in state["writers"].values()
+        if record.get("workspace") == workspace and record.get("file_operation")
+    ]
+
+
+def backup_allowed(state, workspace, writer):
+    saved = state["workspaces"][workspace]
+    owner = saved.get("active_host")
+    if not owner or writer == "host-" + owner:
+        return True
+    host = state.get("hosts", {}).get(owner, {})
+    return saved.get("file_backup_writer") == writer and host.get("state") == "STOPPED"

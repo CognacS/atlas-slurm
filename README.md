@@ -6,20 +6,29 @@ The interactive shell supports arrow-key editing, Up/Down command recall and per
 
 ## Remote host and editor
 
-Experimental `atlas host` and `atlas vscode` commands provide a reserved CPU login
-host, key-only SSH, desktop VS Code Remote SSH configuration and a tunneled browser
-editor. Request self-service RWX storage with `--session-volume SIZE`; a suspended
-workflow retains its volume, while changed files are periodically backed up to S3.
-Host and compute jobs access the same live files. Existing independent RWX claims
-remain supported through `--claim` or `atlas storage use CLAIM`.
+```console
+atlas login
+atlas init
+atlas host start
+ssh atlas-PROJECT
+```
 
-SSH uses the SDK-configured authenticated Atlas HTTPS/WebSocket proxy. A live test
-verified SSH and an independent `srun` job reading a host file and writing output
-that the host could read back. Reserved CPU Jobs have a verified seven-day native
-deadline; the suspended volume owner and host Deployment have no observed active
-deadline. Storage still depends on the owner workflow and is not guaranteed
-permanent. See [remote host setup](docs/remote-host.md) and
-[storage/recovery](docs/shared-storage.md).
+Use the actual alias printed by startup. It is also available in VS Code Remote
+SSH. A default Python/Git environment, shared workspace/user home and editor are
+prepared automatically. In the host terminal, clone/edit files and use bare
+`sbatch`, `srun`, `squeue`, and the other supported Slurm names. Independent jobs
+mount the same live files; periodic S3 backups provide recovery.
+
+To customize the environment, build/select a compatible Dockerfile with
+`atlas build`, or use `atlas host start --dockerfile Dockerfile`. No separate
+server-image choice is needed. Startup is idempotent and managed SSH aliases are
+stable across replacement hosts. Each user gets an owner-scoped host and personal
+workspace by default; shared explicit workspaces retain the single-host guard.
+
+Reserved CPU Jobs have a verified seven-day deadline. The host Deployment and
+suspended volume owner have no observed active deadline, which does not guarantee
+permanent retention. Existing `--server-image` and `--claim` options remain
+available for advanced setups. See [setup, persistence and security](docs/remote-host.md).
 
 GPU submission now prefers compatible profiles with sufficient observed capacity,
 then greater quota-aware GPU headroom. Unknown monitoring data falls back to
@@ -252,3 +261,21 @@ The implementation separates command parsing, application operations, pure tree 
 Workspace file content uses boto3's managed uploads through the SDK-provided S3 client, including multipart uploads for large files. Mutable catalogue updates retain conditional writes to protect concurrent saves. Run inspection reuses SDK pagination while preserving readable results if a later page is denied.
 
 See [runner lifecycle](docs/runner-lifecycle.md), [saved workspace behavior](docs/workspaces.md), [security](docs/security.md) and the [feature queue](docs/feature-backlog.md). Multi-node/MPI, arrays, dependencies, compute-allocation PTYs, GPU editor/debugging, arbitrary signals, environment import and advanced build options remain deferred. The experimental CPU host and tunneled browser editor are described above. The displayed Atlas queue/GPU partitions are implemented; explicit scheduling partition selection is not.
+
+Local installations provide the complete CLI; provisioned login hosts provide
+bare Slurm terminal commands and a Slurm-only `atlas` prompt. Local file commands
+can reuse the host or a temporary CPU helper to access the same live workspace
+volume. See [local and host interfaces](docs/modes.md) for the execution routes,
+checkpoint safeguards and limitations.
+
+Interactive compute allocations support SSH and VS Code through the CPU login
+host. See [interactive jobs](docs/interactive-jobs.md) for `salloc`, `srun --pty`,
+notebook kernels, connection setup and the 12-hour interactive limit.
+
+`atlas status` reports login-host and volume-keeper health. These managed
+infrastructure runs are excluded from `squeue` and protected from `scancel`;
+manage their lifecycle with `atlas host` commands.
+
+`squeue` displays unique job prefixes starting at five characters. Use
+`atlas squeue --full-ids` for full UIDs; JSON retains full IDs. Job commands accept
+unambiguous prefixes. See [job references](docs/job-references.md).

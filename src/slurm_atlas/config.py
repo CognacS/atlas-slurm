@@ -77,3 +77,15 @@ def private_text(path, value):
         os.fchmod(descriptor, 0o600)
     with os.fdopen(descriptor, "w") as stream:
         stream.write(value)
+
+
+def remote_interface():
+    """Provisioned host sessions expose the Slurm interface automatically.
+
+    This is a presentation choice, not an authorization boundary. Ordinary
+    installations, including ones without a selected project, remain local.
+    """
+    try:
+        return bool(read().get("remote_host"))
+    except AtlasError:
+        return False

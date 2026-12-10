@@ -92,8 +92,9 @@ class SharedBackup:
             ref = self.catalogue.require_writer(state, self.writer)
             if ref["workspace"] != self.workspace:
                 raise AtlasError("Backup writer/workspace mismatch")
-            owner = state["workspaces"][self.workspace].get("active_host")
-            if owner and self.writer != "host-" + owner:
+            from .shared_workspace import backup_allowed
+
+            if not backup_allowed(state, self.workspace, self.writer):
                 raise AtlasError("Backup host was replaced; volume files were retained")
             state["workspaces"][self.workspace].setdefault("backup", {}).update(values)
 
@@ -101,8 +102,16 @@ class SharedBackup:
 
     def save(self):
         self.status(state="SAVING", attempted=time.time())
+        generation = self.catalogue.read()["workspaces"][self.workspace].get(
+            "file_generation", 0
+        )
         files, busy = capture(
-            self.root, self.catalogue, self.writer, self.previous, exclude=(MARKER,)
+            self.root,
+            self.catalogue,
+            self.writer,
+            self.previous,
+            exclude=(MARKER,),
+            exclude_prefixes=(".atlas-transfer-",),
         )
         if conflicts_with_tree(files):
             self.status(
@@ -130,6 +139,20 @@ class SharedBackup:
         if not busy:
             details["last_complete"] = now
         self.status(**details)
+        if not busy:
+
+            def acknowledge(state):
+                saved = state["workspaces"][self.workspace]
+                if saved.get("file_generation", 0) == generation and not any(
+                    record["file_operation"].get("mutation")
+                    for key, record in state["writers"].items()
+                    if key != self.writer
+                    and record.get("workspace") == self.workspace
+                    and record.get("file_operation")
+                ):
+                    saved["file_backup_required"] = False
+
+            self.catalogue.change(acknowledge)
         return not busy
 
     def _work(self):

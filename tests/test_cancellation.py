@@ -38,6 +38,7 @@ class CancellationTests(unittest.TestCase):
         self.jobs = {"one": {}, "two": {}}
         for project in self.jobs:
             service = Mock()
+            service.catalogue.read.return_value = {"hosts": {}, "workspaces": {}}
             service.jobs.side_effect = lambda project=project, **kw: copy.deepcopy(
                 self.jobs[project]
             )

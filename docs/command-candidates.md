@@ -23,7 +23,7 @@ The agreed initial scope also includes Atlas-specific `init` (select/create a Co
 
 | Command | Purpose | Main design dependency |
 | --- | --- | --- |
-| `salloc` | Reserve resources for subsequent commands | Persistent allocation and interactive session support |
+| `salloc` | Reserve resources for subsequent commands | Implemented; see [interactive jobs](interactive-jobs.md) |
 | `sattach` | Reattach job-step I/O | Session transport and reconnect semantics |
 | `swait` | Wait for job steps | Step model; a job-level `atlas wait` could be an extension |
 | `sprio` | Explain scheduling priority | Real scheduler priority data |
