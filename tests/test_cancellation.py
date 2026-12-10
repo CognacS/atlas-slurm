@@ -10,10 +10,10 @@ from unittest.mock import Mock, patch
 from digitalhub.utils.exceptions import ForbiddenError
 
 import test_commands
-from slurm_atlas import cli
-from slurm_atlas.cancellation import cancel_jobs
-from slurm_atlas.errors import ProjectStateMissing
-from slurm_atlas.script import Request
+import slurm_atlas.cli.app as cli
+from slurm_atlas.jobs.cancellation import cancel_jobs
+from slurm_atlas.common.errors import ProjectStateMissing
+from slurm_atlas.jobs.script import Request
 
 
 def native(key="native", owner="alice@fbk.eu", state="RUNNING", function=""):
@@ -44,7 +44,7 @@ class CancellationTests(unittest.TestCase):
             )
             self.services[project] = service
         self.factory = patch(
-            "slurm_atlas.cancellation.Service",
+            "slurm_atlas.jobs.cancellation.Service",
             side_effect=lambda core, choices: self.services[choices["project"]],
         )
         self.factory.start()
@@ -203,7 +203,7 @@ class CancellationTests(unittest.TestCase):
         ):
             stdout, stderr = io.StringIO(), io.StringIO()
             with (
-                patch("slurm_atlas.core.Core"),
+                patch("slurm_atlas.backend.core.Core"),
                 patch.object(cli, "dispatch", return_value=results),
                 patch("sys.stdout", stdout),
                 patch("sys.stderr", stderr),
@@ -218,7 +218,7 @@ class CancellationTests(unittest.TestCase):
             {"requested_id": "bad\x1b[31m", "ok": False, "error": "No match"}
         )
         with (
-            patch("slurm_atlas.core.Core"),
+            patch("slurm_atlas.backend.core.Core"),
             patch.object(cli, "dispatch", return_value=results),
             patch("sys.stdout", io.StringIO()) as stdout,
             patch("sys.stderr", io.StringIO()) as stderr,

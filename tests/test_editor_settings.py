@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from slurm_atlas import editor_settings as editor
-from slurm_atlas.errors import AtlasError
+import slurm_atlas.ssh.legacy_editor_settings as editor
+from slurm_atlas.common.errors import AtlasError
 
 
 class EditorSettingsTests(unittest.TestCase):
@@ -20,21 +20,24 @@ class EditorSettingsTests(unittest.TestCase):
         self.home = Path(self.temporary.name)
         self.path = self.home / "settings.json"
         self.paths = patch(
-            "slurm_atlas.editor_settings.settings_paths", return_value=[self.path]
+            "slurm_atlas.ssh.legacy_editor_settings.settings_paths",
+            return_value=[self.path],
         )
         self.paths.start()
         self.addCleanup(self.paths.stop)
-        self.remote = patch("slurm_atlas.config.remote_interface", return_value=False)
+        self.remote = patch(
+            "slurm_atlas.common.config.remote_interface", return_value=False
+        )
         self.remote_mock = self.remote.start()
         self.addCleanup(self.remote.stop)
         self.launcher = patch(
-            "slurm_atlas.editor_settings.ssh_launcher",
+            "slurm_atlas.ssh.legacy_editor_settings.ssh_launcher",
             return_value="/private/atlas-ssh",
         )
         self.launcher.start()
         self.addCleanup(self.launcher.stop)
         self.configuration = patch(
-            "slurm_atlas.editor_settings.ssh_configuration",
+            "slurm_atlas.ssh.legacy_editor_settings.ssh_configuration",
             return_value="/private/editor-config",
         )
         self.configuration.start()
@@ -174,7 +177,7 @@ class EditorSettingsTests(unittest.TestCase):
         settings = self.home / ".ssh/atlas-last/slot/settings.json"
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({"project": "test"}))
-        with patch("slurm_atlas.host_access.ssh_home", return_value=self.home):
+        with patch("slurm_atlas.ssh.access.ssh_home", return_value=self.home):
             launcher = editor.ssh_launcher(self.path, shutil.which("ssh"))
             again = editor.ssh_launcher(self.path, launcher)
             editor.ssh_configuration(launcher)
@@ -225,7 +228,7 @@ class EditorSettingsTests(unittest.TestCase):
         )
         source.write_text(original)
         launcher = self.home / ".ssh/editor/ssh"
-        with patch("slurm_atlas.host_access.ssh_home", return_value=self.home):
+        with patch("slurm_atlas.ssh.access.ssh_home", return_value=self.home):
             target = editor.ssh_configuration(str(launcher))
             for host, hostname in (
                 ("atlas-test-last", "127.0.0.1"),

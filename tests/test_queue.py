@@ -7,10 +7,14 @@ import unittest
 from unittest.mock import patch, Mock
 
 import test_commands
-from slurm_atlas import cli
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.queue import core_row, merge_rows, owner_display, timestamp
-from slurm_atlas.queue_monitoring import pod_observations, queue_rows, observe_queue
+import slurm_atlas.cli.app as cli
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.jobs.queue import core_row, merge_rows, owner_display, timestamp
+from slurm_atlas.jobs.queue_monitoring import (
+    pod_observations,
+    queue_rows,
+    observe_queue,
+)
 
 
 PROFILES = [
@@ -144,7 +148,7 @@ class MonitoringQueueTests(unittest.TestCase):
 
     def test_session_failure_keeps_safe_diagnostic_without_server_text(self):
         with patch(
-            "slurm_atlas.queue_monitoring.monitoring_session",
+            "slurm_atlas.jobs.queue_monitoring.monitoring_session",
             side_effect=AtlasError("secret-server-text"),
         ):
             result = observe_queue(Mock(), PROFILES)
@@ -158,9 +162,9 @@ class MonitoringQueueTests(unittest.TestCase):
             yield Mock(), {"tenant": "unit"}
 
         with (
-            patch("slurm_atlas.queue_monitoring.monitoring_session", session),
+            patch("slurm_atlas.jobs.queue_monitoring.monitoring_session", session),
             patch(
-                "slurm_atlas.queue_monitoring.discover_sources",
+                "slurm_atlas.jobs.queue_monitoring.discover_sources",
                 side_effect=KeyError("internal-detail"),
             ),
         ):
@@ -188,13 +192,13 @@ class MonitoringQueueTests(unittest.TestCase):
                 row["metric"]["__name__"] = name
                 rows.append(row)
         with (
-            patch("slurm_atlas.queue_monitoring.monitoring_session", session),
+            patch("slurm_atlas.jobs.queue_monitoring.monitoring_session", session),
             patch(
-                "slurm_atlas.queue_monitoring.discover_sources",
+                "slurm_atlas.jobs.queue_monitoring.discover_sources",
                 return_value=("tenant", "global"),
             ),
             patch(
-                "slurm_atlas.capacity.instant_vector",
+                "slurm_atlas.monitoring.capacity.instant_vector",
                 side_effect=[rows, [sample({}, 5)]],
             ) as query,
         ):
@@ -206,13 +210,13 @@ class MonitoringQueueTests(unittest.TestCase):
             all('namespace="unit"' in call.args[2] for call in query.call_args_list)
         )
         with (
-            patch("slurm_atlas.queue_monitoring.monitoring_session", session),
+            patch("slurm_atlas.jobs.queue_monitoring.monitoring_session", session),
             patch(
-                "slurm_atlas.queue_monitoring.discover_sources",
+                "slurm_atlas.jobs.queue_monitoring.discover_sources",
                 return_value=("tenant", "global"),
             ),
             patch(
-                "slurm_atlas.capacity.instant_vector",
+                "slurm_atlas.monitoring.capacity.instant_vector",
                 side_effect=[rows, [sample({}, 500)]],
             ),
         ):
@@ -308,7 +312,7 @@ class QueueCommandTests(unittest.TestCase):
         )
         self.fixture.monitoring.stop()
         self.observation = patch(
-            "slurm_atlas.queue_monitoring.observe_queue",
+            "slurm_atlas.jobs.queue_monitoring.observe_queue",
             return_value={"jobs": observed, "unidentified": unknown, "warnings": []},
         )
         self.observation.start()
@@ -356,7 +360,7 @@ class QueueCommandTests(unittest.TestCase):
             )
         )
         with patch(
-            "slurm_atlas.service.Service.reconcile",
+            "slurm_atlas.jobs.service.Service.reconcile",
             side_effect=AssertionError("per-job reconciliation"),
         ):
             rows = self.fixture.command("squeue")["jobs"]
@@ -377,7 +381,7 @@ class QueueCommandTests(unittest.TestCase):
             )
         )
         with patch(
-            "slurm_atlas.service.Service.reconcile",
+            "slurm_atlas.jobs.service.Service.reconcile",
             side_effect=AssertionError("per-job reconciliation"),
         ):
             rows = self.fixture.command("squeue")["jobs"]
@@ -388,14 +392,14 @@ class QueueCommandTests(unittest.TestCase):
         out = io.StringIO()
         with (
             patch(
-                "slurm_atlas.queue_monitoring.observe_queue",
+                "slurm_atlas.jobs.queue_monitoring.observe_queue",
                 return_value={
                     "jobs": [],
                     "unidentified": [],
                     "warnings": ["Unit monitoring unavailable"],
                 },
             ),
-            patch("slurm_atlas.core.Core", return_value=self.core),
+            patch("slurm_atlas.backend.core.Core", return_value=self.core),
             patch("sys.stdout", out),
         ):
             self.assertEqual(cli.main(["--json", "squeue"]), 0)
@@ -439,7 +443,7 @@ class QueueCommandTests(unittest.TestCase):
         for json_mode in (False, True):
             out = io.StringIO()
             with (
-                patch("slurm_atlas.core.Core", return_value=self.core),
+                patch("slurm_atlas.backend.core.Core", return_value=self.core),
                 patch("sys.stdout", out),
             ):
                 self.assertEqual(

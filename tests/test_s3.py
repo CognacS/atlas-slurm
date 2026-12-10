@@ -1,7 +1,7 @@
 import io
 import unittest
-from slurm_atlas.errors import AtlasError, ConcurrentUpdate
-from slurm_atlas.store import S3Objects
+from slurm_atlas.common.errors import AtlasError, ConcurrentUpdate
+from slurm_atlas.storage.store import S3Objects
 
 
 class S3BoundaryTests(unittest.TestCase):

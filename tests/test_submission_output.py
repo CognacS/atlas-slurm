@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 import test_commands
-from slurm_atlas import cli, bundle
+import slurm_atlas.cli.app as cli
+import slurm_atlas.common.bundle as bundle
 
 
 class SubmissionOutputTests(unittest.TestCase):
@@ -22,7 +23,7 @@ class SubmissionOutputTests(unittest.TestCase):
     def run_command(self, argv):
         output, errors = io.StringIO(), io.StringIO()
         with (
-            patch("slurm_atlas.core.Core", return_value=self.fixture.core),
+            patch("slurm_atlas.backend.core.Core", return_value=self.fixture.core),
             patch("sys.stdout", output),
             patch("sys.stderr", errors),
         ):
@@ -31,7 +32,7 @@ class SubmissionOutputTests(unittest.TestCase):
 
     def test_default_confirmation_and_single_submission_preserve_script_arguments(self):
         with patch(
-            "slurm_atlas.service.bundle.source", wraps=bundle.source
+            "slurm_atlas.jobs.service.bundle.source", wraps=bundle.source
         ) as build_payload:
             code, output, errors = self.run_command(
                 ["sbatch", "job.sbatch", "argument with spaces", "--json"]
@@ -87,7 +88,7 @@ class SubmissionOutputTests(unittest.TestCase):
         ):
             with (
                 self.subTest(argv=argv),
-                patch("slurm_atlas.core.Core") as core,
+                patch("slurm_atlas.backend.core.Core") as core,
                 patch("sys.stderr", new_callable=io.StringIO),
             ):
                 self.assertEqual(cli.main(argv), 2)

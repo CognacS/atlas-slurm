@@ -10,19 +10,20 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_commands
-from slurm_atlas import cli, config
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.remote_runtime import ssh_configuration, ssh_environment, private_text
-from slurm_atlas.remote_sessions import connection_files, host_command
-from slurm_atlas.shared_workspace import (
+import slurm_atlas.cli.app as cli
+import slurm_atlas.common.config as config
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.hosts.runtime import ssh_configuration, ssh_environment, private_text
+from slurm_atlas.hosts.sessions import connection_files, host_command
+from slurm_atlas.storage.shared import (
     storage_config,
     verify_claim,
     prepare,
     execution_directory,
 )
-from slurm_atlas.script import Request, destinations
-from slurm_atlas.runner import run
-from slurm_atlas.workspace import Catalogue
+from slurm_atlas.jobs.script import Request, destinations
+from slurm_atlas.jobs.runner import run
+from slurm_atlas.storage.catalogue import Catalogue
 from test_core import MemoryObjects
 
 KEY = "a" * 32
@@ -183,16 +184,16 @@ class SharedStorageTests(unittest.TestCase):
                     )
                 )
                 with (
-                    patch("slurm_atlas.runner.object_store", return_value=objects),
+                    patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
                     patch(
-                        "slurm_atlas.runner.restore",
+                        "slurm_atlas.jobs.runner.restore",
                         side_effect=AssertionError("must not restore"),
                     ),
                     patch(
-                        "slurm_atlas.runner.capture",
+                        "slurm_atlas.jobs.runner.capture",
                         side_effect=AssertionError("must not capture"),
                     ),
-                    patch("slurm_atlas.runner.emit"),
+                    patch("slurm_atlas.jobs.runner.emit"),
                 ):
                     code = run(
                         {
@@ -228,12 +229,12 @@ class RemoteSessionTests(unittest.TestCase):
         self.local = Path(self.fixture.temp.name) / "ssh-state"
         self.local.mkdir()
         p = patch(
-            "slurm_atlas.remote_sessions.private_directory", return_value=self.local
+            "slurm_atlas.hosts.sessions.private_directory", return_value=self.local
         )
         p.start()
         self.addCleanup(p.stop)
         p = patch(
-            "slurm_atlas.remote_sessions.create_identity",
+            "slurm_atlas.hosts.sessions.create_identity",
             return_value=(str(self.local / "identity"), PUBLIC),
         )
         p.start()
@@ -272,7 +273,7 @@ class RemoteSessionTests(unittest.TestCase):
             record(volume_pipeline="owner")
             return "generated-rwx", "owner"
 
-        with patch("slurm_atlas.session_storage.create_volume", side_effect=provision):
+        with patch("slurm_atlas.storage.session.create_volume", side_effect=provision):
             receipt = self.call(
                 "start", "login", "--session-volume", "250G", "--server-image", "login"
             )
@@ -310,7 +311,7 @@ class RemoteSessionTests(unittest.TestCase):
         text = Path(result["ssh_config"]).read_text()
         self.assertEqual(Path(result["ssh_config"]).name, "ssh_config_vscode")
         self.assertIn("ProxyCommand", text)
-        self.assertIn("slurm_atlas.ssh_transport", text)
+        self.assertIn("slurm_atlas.ssh.transport", text)
         self.assertIn("StrictHostKeyChecking yes", text)
         self.assertNotIn("Bearer", text)
         self.assertEqual(
@@ -324,7 +325,7 @@ class RemoteSessionTests(unittest.TestCase):
                 state="STOPPED", owner_run="owner", started=1, native_deleted=True
             )
         )
-        with patch("slurm_atlas.session_storage.stop_volume") as stop:
+        with patch("slurm_atlas.storage.session.stop_volume") as stop:
             with self.assertRaises(AtlasError):
                 self.call("release-volume", receipt["id"])
             stop.assert_not_called()
@@ -373,7 +374,7 @@ class RemoteSessionTests(unittest.TestCase):
             )
         )
         with (
-            patch("slurm_atlas.session_storage.stop_volume") as stop,
+            patch("slurm_atlas.storage.session.stop_volume") as stop,
             self.assertRaises(AtlasError),
         ):
             self.call("release-volume", receipt["id"])
@@ -390,7 +391,7 @@ class RemoteSessionTests(unittest.TestCase):
 
         self.service.catalogue.change(replace)
         with (
-            patch("slurm_atlas.session_storage.stop_volume") as stop,
+            patch("slurm_atlas.storage.session.stop_volume") as stop,
             self.assertRaises(AtlasError),
         ):
             self.call("release-volume", receipt["id"])
@@ -590,18 +591,20 @@ class RemoteSessionTests(unittest.TestCase):
             )
         )
         with (
-            patch("slurm_atlas.ssh_transport.proxy_tunnel") as tunnel,
+            patch("slurm_atlas.ssh.transport.proxy_tunnel") as tunnel,
+            patch("slurm_atlas.hosts.control.ensure_current") as refresh,
             patch(
-                "slurm_atlas.remote_sessions.connection_files",
+                "slurm_atlas.hosts.sessions.connection_files",
                 return_value=(["ssh", "-F", "private"], "alias"),
             ) as files,
             patch(
-                "slurm_atlas.remote_sessions.subprocess.call", return_value=0
+                "slurm_atlas.hosts.sessions.subprocess.call", return_value=0
             ) as execute,
         ):
             tunnel.return_value.__enter__.return_value = 45678
             self.assertEqual(self.call("connect", "login"), 0)
         tunnel.assert_called_once_with(self.core, "test", receipt["native_id"])
+        self.assertEqual(refresh.call_args.args[2], receipt["id"])
         self.assertEqual(files.call_args.args[4:6], ("127.0.0.1", 45678))
         self.assertEqual(execute.call_args.args[0], ["ssh", "-F", "private", "alias"])
 
@@ -612,7 +615,7 @@ class RemoteSessionTests(unittest.TestCase):
                 state="READY", host_key=PUBLIC
             )
         )
-        with patch("slurm_atlas.ssh_transport.proxy_tunnel") as tunnel:
+        with patch("slurm_atlas.ssh.transport.proxy_tunnel") as tunnel:
             result = self.call("connect", "login", "--print-only")
         tunnel.assert_not_called()
         self.assertIn("slurm_atlas --project test host connect", result["command"])
@@ -844,7 +847,7 @@ class RemoteSessionTests(unittest.TestCase):
     def test_host_runtime_keeps_credentials_private_and_installs_submission_wrappers(
         self,
     ):
-        from slurm_atlas.remote_runtime import serve
+        from slurm_atlas.hosts.runtime import serve
 
         receipt = self.start()
         home = self.local / "home"
@@ -876,21 +879,21 @@ class RemoteSessionTests(unittest.TestCase):
             )
 
         with (
-            patch("slurm_atlas.remote_runtime.Core", return_value=self.core),
+            patch("slurm_atlas.hosts.runtime.Core", return_value=self.core),
             patch(
-                "slurm_atlas.remote_runtime.object_store",
+                "slurm_atlas.hosts.runtime.object_store",
                 return_value=self.core.storage,
             ),
-            patch("slurm_atlas.remote_runtime.verify_claim"),
-            patch("slurm_atlas.remote_runtime.initialize", return_value=root),
-            patch("slurm_atlas.remote_runtime.SharedBackup"),
+            patch("slurm_atlas.hosts.runtime.verify_claim"),
+            patch("slurm_atlas.hosts.runtime.initialize", return_value=root),
+            patch("slurm_atlas.hosts.runtime.SharedBackup"),
             patch.object(self.core, "stop", create=True),
-            patch("slurm_atlas.remote_runtime.Path.home", return_value=home),
-            patch("slurm_atlas.remote_runtime.signal.signal"),
-            patch("slurm_atlas.remote_runtime.os.umask"),
-            patch("slurm_atlas.remote_runtime.time.sleep", side_effect=clock_tick),
+            patch("slurm_atlas.hosts.runtime.Path.home", return_value=home),
+            patch("slurm_atlas.hosts.runtime.signal.signal"),
+            patch("slurm_atlas.hosts.runtime.os.umask"),
+            patch("slurm_atlas.hosts.runtime.time.sleep", side_effect=clock_tick),
             patch(
-                "slurm_atlas.remote_runtime.subprocess.Popen", return_value=child
+                "slurm_atlas.hosts.runtime.subprocess.Popen", return_value=child
             ) as launch,
             patch.object(self.core, "get", return_value=claim()),
             patch.dict(
@@ -917,7 +920,7 @@ class RemoteSessionTests(unittest.TestCase):
         self.assertNotIn("--atlas-step", wrapper)
         editor = launch.call_args_list[0]
         self.assertIn("127.0.0.1:8080", editor.args[0])
-        self.assertIn("slurm_atlas.ssh_transport", launch.call_args_list[1].args[0])
+        self.assertIn("slurm_atlas.ssh.transport", launch.call_args_list[1].args[0])
         self.assertEqual(
             editor.kwargs["env"]["ATLAS_CONFIG_FILE"],
             str(home / ".config/slurm-atlas/session.json"),
@@ -948,7 +951,7 @@ class RemoteSessionTests(unittest.TestCase):
 
 class NativeSharedMountTests(unittest.TestCase):
     def test_sdk_receives_existing_claim_without_provisioning_a_run_volume(self):
-        from slurm_atlas.core import Core
+        from slurm_atlas.backend.core import Core
 
         core = Core.__new__(Core)
         project = Mock()
@@ -986,7 +989,7 @@ class ClientPortabilityTests(unittest.TestCase):
             [
                 os.sys.executable,
                 "-c",
-                "import sys; sys.modules['fcntl'] = None; import slurm_atlas.remote_sessions",
+                "import sys; sys.modules['fcntl'] = None; import slurm_atlas.hosts.sessions",
             ],
             capture_output=True,
             timeout=15,

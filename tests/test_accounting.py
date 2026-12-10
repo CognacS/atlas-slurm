@@ -8,11 +8,11 @@ import unittest
 from unittest.mock import patch, Mock
 
 import test_commands
-from slurm_atlas import cli
-from slurm_atlas.accounting import container_outcome, exit_status
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.script import Request
-from slurm_atlas.store import encoded
+import slurm_atlas.cli.app as cli
+from slurm_atlas.jobs.accounting import container_outcome, exit_status
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.jobs.script import Request
+from slurm_atlas.storage.store import encoded
 
 
 PROFILES = [{"id": "2xa40-shared", "resources": {"limits": {"nvidia.com/gpu": "2"}}}]
@@ -101,7 +101,7 @@ class AccountingTests(unittest.TestCase):
         self.core.profiles = Mock(return_value=copy.deepcopy(PROFILES))
         self.core.runs = Mock(return_value=[native(), native("other", "bob@fbk.eu")])
         self.clock = patch(
-            "slurm_atlas.accounting.time", Mock(time=Mock(return_value=2000))
+            "slurm_atlas.jobs.accounting.time", Mock(time=Mock(return_value=2000))
         )
         self.clock.start()
         self.addCleanup(self.clock.stop)
@@ -115,7 +115,7 @@ class AccountingTests(unittest.TestCase):
     def invoke(self, argv):
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch("slurm_atlas.core.Core", return_value=self.core),
+            patch("slurm_atlas.backend.core.Core", return_value=self.core),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
@@ -228,7 +228,7 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(self.command()["jobs"][0]["gpus"], 2)
 
     def test_native_only_project_needs_no_cli_history_warning(self):
-        from slurm_atlas.errors import ProjectStateMissing
+        from slurm_atlas.common.errors import ProjectStateMissing
 
         with patch.object(
             self.core, "objects", side_effect=ProjectStateMissing("not initialized")
@@ -298,11 +298,11 @@ class AccountingTests(unittest.TestCase):
         self.archive()
         with (
             patch(
-                "slurm_atlas.service.Service.reconcile",
+                "slurm_atlas.jobs.service.Service.reconcile",
                 side_effect=AssertionError("reconcile"),
             ),
             patch(
-                "slurm_atlas.queue_monitoring.observe_queue",
+                "slurm_atlas.jobs.queue_monitoring.observe_queue",
                 side_effect=AssertionError("monitoring"),
             ),
             patch.object(
@@ -374,8 +374,8 @@ class AccountingTests(unittest.TestCase):
 
 class ProjectStateTests(unittest.TestCase):
     def test_missing_state_is_distinct_from_transport_failure_and_never_created(self):
-        from slurm_atlas.core import Core
-        from slurm_atlas.errors import ProjectStateMissing
+        from slurm_atlas.backend.core import Core
+        from slurm_atlas.common.errors import ProjectStateMissing
 
         core = Core.__new__(Core)
         core.dh = Mock()

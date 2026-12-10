@@ -8,10 +8,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_commands
-from slurm_atlas import cli
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.infrastructure import records
-from slurm_atlas.status import status_info
+import slurm_atlas.cli.app as cli
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.hosts.infrastructure import records
+from slurm_atlas.hosts.status import status_info
 
 
 def native(key, name="cyber-hawk"):
@@ -77,7 +77,9 @@ class InfrastructureTests(unittest.TestCase):
             "unidentified": [],
             "warnings": [],
         }
-        with patch("slurm_atlas.queue_monitoring.observe_queue", return_value=observed):
+        with patch(
+            "slurm_atlas.jobs.queue_monitoring.observe_queue", return_value=observed
+        ):
             self.assertEqual(
                 [r["id"] for r in self.fixture.command("squeue")["jobs"]], ["ordinary"]
             )
@@ -110,7 +112,7 @@ class InfrastructureTests(unittest.TestCase):
 
     def test_infrastructure_rejection_does_not_download_job_history(self):
         with (
-            patch("slurm_atlas.cancellation.Service", return_value=self.service),
+            patch("slurm_atlas.jobs.cancellation.Service", return_value=self.service),
             patch.object(
                 self.service,
                 "jobs",
@@ -138,7 +140,7 @@ class InfrastructureTests(unittest.TestCase):
 
     def test_failed_inventory_read_never_falls_back_to_native_stop(self):
         with (
-            patch("slurm_atlas.cancellation.Service", return_value=self.service),
+            patch("slurm_atlas.jobs.cancellation.Service", return_value=self.service),
             patch.object(
                 self.service.catalogue, "read", side_effect=AtlasError("Unavailable")
             ),
@@ -153,68 +155,69 @@ class InfrastructureTests(unittest.TestCase):
         snapshot["hosts"] = {}
         self.assertEqual(records(snapshot)["keeper"]["kind"], "volume")
 
-    def status(self, mount=(True, True), keeper="RUNNING", host="RUNNING"):
+    def status(self, keeper="RUNNING", host="RUNNING"):
         def raw(core, project, native):
             return keeper if native == "keeper" else host
 
         with (
             patch(
-                "slurm_atlas.status.lookup",
+                "slurm_atlas.hosts.status.lookup",
                 return_value=(self.service, "host-key", self.host),
             ),
-            patch("slurm_atlas.status.native_state", side_effect=raw),
-            patch("slurm_atlas.status.live_mount", return_value=mount) as probe,
+            patch("slurm_atlas.hosts.status.native_state", side_effect=raw),
+            patch("subprocess.run", side_effect=AssertionError("No SSH probe")),
+            patch(
+                "socket.create_connection", side_effect=AssertionError("No mount probe")
+            ),
         ):
             result = status_info(
                 SimpleNamespace(name=None), self.core, {"project": "test"}
             )
-        return result, probe
+        return result
 
-    def test_status_reports_verified_host_and_keeper_without_mutation(self):
+    def test_status_reports_native_states_without_probes_or_mutation(self):
         before = self.service.catalogue.read()
-        result, probe = self.status()
+        result = self.status()
         self.assertEqual(
-            [row["status"] for row in result["components"]], ["Healthy", "Healthy"]
+            [row["status"] for row in result["components"]], ["Running", "Running"]
         )
         self.assertEqual(result["workspace"], "cpu/main")
         self.assertEqual(self.service.catalogue.read(), before)
         self.assertEqual(self.core.submissions, [])
         self.core.stop.assert_not_called()
-        probe.assert_called_once()
 
-    def test_unreachable_host_does_not_claim_volume_is_healthy(self):
-        result, _ = self.status(mount=(False, None))
+    def test_status_reports_stopped_native_services(self):
+        result = self.status(keeper="STOPPED", host="STOPPED")
         self.assertEqual(
-            [r["status"] for r in result["components"]], ["Unreachable", "Unknown"]
+            [row["status"] for row in result["components"]], ["Stopped", "Stopped"]
         )
 
-    def test_missing_mount_and_stopped_keeper_are_unhealthy(self):
-        result, _ = self.status(mount=(True, False))
-        self.assertEqual(result["components"][1]["status"], "Unhealthy")
-        result, _ = self.status(keeper="STOPPED")
-        self.assertEqual(result["components"][1]["status"], "Unhealthy")
+    def test_status_reports_pending_host(self):
+        result = self.status(host="PENDING")
+        self.assertEqual(result["components"][0]["status"], "Pending")
 
-    def test_unknown_host_state_skips_connectivity_probe(self):
-        result, probe = self.status(host=None)
-        self.assertEqual(result["components"][0]["status"], "Unknown")
-        probe.assert_not_called()
+    def test_unknown_host_state_does_not_hide_running_keeper(self):
+        result = self.status(host=None)
+        self.assertEqual(
+            [row["status"] for row in result["components"]], ["Unknown", "Running"]
+        )
 
     def test_status_has_human_table_and_explicit_json(self):
-        result, _ = self.status()
+        result = self.status()
         with (
-            patch("slurm_atlas.core.Core"),
-            patch("slurm_atlas.cli.dispatch", return_value=result),
+            patch("slurm_atlas.backend.core.Core"),
+            patch("slurm_atlas.cli.app.dispatch", return_value=result),
             patch("sys.stdout", new_callable=io.StringIO) as output,
         ):
             self.assertEqual(cli.main(["status"]), 0)
         self.assertIn("COMPONENT", output.getvalue())
         self.assertNotIn('"components"', output.getvalue())
         with (
-            patch("slurm_atlas.core.Core"),
-            patch("slurm_atlas.cli.dispatch", return_value=result),
+            patch("slurm_atlas.backend.core.Core"),
+            patch("slurm_atlas.cli.app.dispatch", return_value=result),
             patch("sys.stdout", new_callable=io.StringIO) as output,
         ):
             self.assertEqual(cli.main(["status", "--json"]), 0)
         self.assertEqual(json.loads(output.getvalue()), result)
-        with patch("slurm_atlas.config.remote_interface", return_value=True):
+        with patch("slurm_atlas.common.config.remote_interface", return_value=True):
             self.assertIn("status", cli.parser().atlas_commands)

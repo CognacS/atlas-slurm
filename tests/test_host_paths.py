@@ -8,9 +8,13 @@ import shlex
 import tempfile
 import unittest
 
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.host_paths import aliases
-from slurm_atlas.user_home import location, install_shell, install_terminal_settings
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.hosts.paths import aliases
+from slurm_atlas.hosts.user_home import (
+    location,
+    install_shell,
+    install_terminal_settings,
+)
 
 
 class ReadableHostTests(unittest.TestCase):
@@ -126,8 +130,42 @@ class ReadableHostTests(unittest.TestCase):
         self.assertIn("Atlas · testing-jobs · login", lines[2])
         self.assertEqual(lines[3], "preserved")
         profile = (canonical / ".bash_profile").read_text()
-        self.assertIn(str(workspace), profile)
+        self.assertIn('cd -- "$HOME"\n', profile)
         self.assertNotIn("cd " + shlex.quote(str(self.root)) + "\n", profile)
+
+    def test_login_profile_starts_in_home_and_keeps_custom_shell_settings(self):
+        _, home, canonical = self.shell()
+        profile = canonical / ".bash_profile"
+        with profile.open("a") as stream:
+            stream.write("export CUSTOM_LOGIN_SETTING=preserved\n")
+        result = subprocess.run(
+            [
+                "/bin/bash",
+                "--noprofile",
+                "-c",
+                '. "$HOME/.bash_profile"; printf "%s\\n" "$PWD" "$CUSTOM_LOGIN_SETTING"',
+            ],
+            cwd=self.private,
+            env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [str(home), "preserved"])
+
+    def test_running_host_profile_migration_preserves_custom_commands(self):
+        from slurm_atlas.hosts.user_home import refresh_login_home
+
+        workspace, home, canonical = self.shell()
+        profile = canonical / ".bash_profile"
+        custom = 'export CUSTOM_SETTING=keep\ncd "$HOME/repository"\n'
+        profile.write_text("cd " + shlex.quote(str(workspace)) + "\n" + custom)
+        (self.private / ".ssh").mkdir(exist_ok=True)
+        (self.private / ".ssh/environment").write_text("HOME=" + str(home) + "\n")
+        changed = refresh_login_home(self.private)
+        self.assertEqual(len(changed), 1)
+        self.assertEqual(profile.read_text(), 'cd -- "$HOME"\n' + custom)
+        self.assertEqual(refresh_login_home(self.private), [])
 
     def test_noninteractive_shell_does_not_emit_title_or_change_directory(self):
         _, _, canonical = self.shell()
@@ -143,7 +181,7 @@ class ReadableHostTests(unittest.TestCase):
 
     def test_actual_job_archive_can_import_readable_paths_without_cli_modules(self):
         import sys
-        from slurm_atlas.bundle import runtime_archive
+        from slurm_atlas.common.bundle import runtime_archive
 
         archive = Path(self.temporary.name) / "runtime.zip"
         archive.write_bytes(runtime_archive())
@@ -152,7 +190,7 @@ class ReadableHostTests(unittest.TestCase):
                 sys.executable,
                 "-I",
                 "-c",
-                "import sys; sys.path.insert(0, sys.argv[1]); from slurm_atlas.host_paths import aliases; from slurm_atlas.user_names import owner_display; assert owner_display('scognolato@fbk.eu') == 'scognolato'",
+                "import sys; sys.path.insert(0, sys.argv[1]); from slurm_atlas.hosts.paths import aliases; from slurm_atlas.common.user_names import owner_display; assert owner_display('scognolato@fbk.eu') == 'scognolato'",
                 str(archive),
             ],
             capture_output=True,

@@ -9,13 +9,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_remote_sessions as remote
-from slurm_atlas import config
-from slurm_atlas.cli import parser
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.host_access import register, slot
-from slurm_atlas.host_environment import inputs, prepare as environment
-from slurm_atlas.remote_sessions import host_command, lookup
-from slurm_atlas.user_home import location, prepare
+import slurm_atlas.common.config as config
+from slurm_atlas.cli.app import parser
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.ssh.access import register, slot
+from slurm_atlas.hosts.environment import inputs, prepare as environment
+from slurm_atlas.hosts.sessions import host_command, lookup
+from slurm_atlas.hosts.user_home import location, prepare
 
 
 class SimpleHostTests(unittest.TestCase):
@@ -54,7 +54,7 @@ class SimpleHostTests(unittest.TestCase):
         self.assertNotEqual(first["id"], second["id"])
 
     def test_short_start_is_idempotent_and_uses_personal_workspace(self):
-        from slurm_atlas.remote_sessions import start
+        from slurm_atlas.hosts.sessions import start
 
         requested_sizes = []
 
@@ -82,14 +82,18 @@ class SimpleHostTests(unittest.TestCase):
         with (
             patch.object(self.core, "get", side_effect=native_get),
             patch(
-                "slurm_atlas.host_environment.prepare", return_value=("login", "v1")
+                "slurm_atlas.hosts.environment.prepare", return_value=("login", "v1")
             ) as build,
-            patch("slurm_atlas.session_storage.create_volume", side_effect=provision),
-            patch("slurm_atlas.remote_sessions.start", side_effect=ready),
+            patch("slurm_atlas.storage.session.create_volume", side_effect=provision),
+            patch("slurm_atlas.hosts.sessions.start", side_effect=ready),
             patch(
-                "slurm_atlas.host_access.register",
+                "slurm_atlas.ssh.access.register",
                 return_value={"ssh_alias": "atlas-test", "connect": "ssh atlas-test"},
             ) as ssh,
+            patch(
+                "slurm_atlas.ssh.latest.register",
+                return_value={"alias": "atlas-test-lastint"},
+            ) as latest,
         ):
             first = host_command(
                 parser().parse_args(["host", "start"]), self.core, config.read()
@@ -101,6 +105,8 @@ class SimpleHostTests(unittest.TestCase):
         self.assertEqual(requested_sizes, [100 * 1024**3])
         self.assertEqual(build.call_count, 1)
         self.assertEqual(ssh.call_count, 2)
+        self.assertEqual(latest.call_count, 2)
+        self.assertEqual(first["interactive_ssh_alias"], "atlas-test-lastint")
         state = self.service.catalogue.read()
         personal = [
             w for w in state["workspaces"].values() if w["name"].startswith("user-")
@@ -108,7 +114,7 @@ class SimpleHostTests(unittest.TestCase):
         self.assertEqual(len(personal), 1)
         self.assertTrue(personal[0]["storage"]["persistent_home"])
         host = next(iter(state["hosts"].values()))
-        self.assertTrue(host["vscode"])
+        self.assertFalse(host["vscode"])
         self.assertEqual(config.read()["revision"], "v1")
 
     def test_invalid_requests_do_not_build_or_create_hosts(self):
@@ -119,7 +125,7 @@ class SimpleHostTests(unittest.TestCase):
         ):
             with (
                 self.subTest(arguments=arguments),
-                patch("slurm_atlas.host_environment.prepare") as build,
+                patch("slurm_atlas.hosts.environment.prepare") as build,
                 self.assertRaises(AtlasError),
             ):
                 host_command(
@@ -141,7 +147,7 @@ class SimpleHostTests(unittest.TestCase):
         record = self.service.catalogue.read()["hosts"][first["id"]]
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch("slurm_atlas.host_access.Path.home", return_value=Path(temporary)),
+            patch("slurm_atlas.ssh.access.Path.home", return_value=Path(temporary)),
         ):
             path = Path(temporary) / ".ssh/config"
             path.parent.mkdir()
@@ -185,7 +191,7 @@ class SimpleHostTests(unittest.TestCase):
         record = self.service.catalogue.read()["hosts"][receipt["id"]]
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch("slurm_atlas.host_access.Path.home", return_value=Path(temporary)),
+            patch("slurm_atlas.ssh.access.Path.home", return_value=Path(temporary)),
         ):
             path = Path(temporary) / ".ssh/config"
             path.parent.mkdir()
@@ -196,13 +202,34 @@ class SimpleHostTests(unittest.TestCase):
 
 
 class EnvironmentTests(unittest.TestCase):
+    def test_recorded_host_capable_revision_is_not_rebuilt_by_a_new_recipe(self):
+        from slurm_atlas.hosts.environment import prepare
+        import test_commands
+
+        fixture = test_commands.CommandTests(
+            "test_queue_skips_forbidden_project_and_keeps_readable_jobs"
+        )
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        fixture.s.catalogue.change(
+            lambda state: state["images"]["cpu"]["revisions"]["v1"].update(
+                host_fingerprint="recorded-recipe"
+            )
+        )
+        choices = {"project": "test", "image": "cpu", "revision": "v1"}
+        with patch(
+            "slurm_atlas.hosts.environment.inputs",
+            side_effect=AssertionError("must reuse the exact pin"),
+        ):
+            self.assertEqual(prepare(fixture.core, choices), ("cpu", "v1"))
+
     def test_default_context_is_reproducible_and_pins_base(self):
         first = inputs()
         second = inputs()
         self.assertEqual(first, second)
-        self.assertIn("FROM library/python@sha256:", first[0])
+        self.assertIn("FROM nvidia/cuda@sha256:", first[0])
         self.assertIn("openssh-server", first[0])
-        self.assertIn("slurm_atlas.cli:main", first[1])
+        self.assertIn("slurm_atlas.cli.app:main", first[1])
         for bad in ("image\nRUN injected", "image;echo bad", "image with spaces"):
             with self.assertRaises(AtlasError):
                 inputs(bad)
@@ -210,7 +237,7 @@ class EnvironmentTests(unittest.TestCase):
     def test_stale_editable_metadata_fails_before_building_an_incomplete_image(self):
         with (
             patch(
-                "slurm_atlas.host_environment.metadata.requires",
+                "slurm_atlas.hosts.environment.metadata.requires",
                 return_value=["digitalhub==0.16.0"],
             ),
             self.assertRaisesRegex(AtlasError, "metadata is stale"),
@@ -224,7 +251,7 @@ class EnvironmentTests(unittest.TestCase):
         service.catalogue.change.side_effect = lambda fn: fn(state)
 
         def build(root, dockerfile, name):
-            self.assertTrue((Path(root) / "src/slurm_atlas/cli.py").is_file())
+            self.assertTrue((Path(root) / "src/slurm_atlas/cli/app.py").is_file())
             state["images"][name] = {
                 "current": "revision",
                 "revisions": {"revision": {"image": "registry@sha256:example"}},
@@ -232,7 +259,7 @@ class EnvironmentTests(unittest.TestCase):
             return "revision", "registry@sha256:example"
 
         service.build.side_effect = build
-        with patch("slurm_atlas.host_environment.Service", return_value=service):
+        with patch("slurm_atlas.hosts.environment.Service", return_value=service):
             choices = {"project": "test"}
             a = environment(Mock(), choices)
             b = environment(Mock(), choices)
@@ -267,7 +294,7 @@ class EnvironmentTests(unittest.TestCase):
             return "host-v1", "host-image"
 
         service.build.side_effect = build
-        with patch("slurm_atlas.host_environment.Service", return_value=service):
+        with patch("slurm_atlas.hosts.environment.Service", return_value=service):
             choices = {"project": "test", "image": "training"}
             name, revision = environment(Mock(), choices)
         self.assertTrue(name.startswith("atlas-host-"))
@@ -301,7 +328,7 @@ class EnvironmentTests(unittest.TestCase):
 
         service.build.side_effect = build
         choices = {"project": "test", "image": "atlas-default"}
-        with patch("slurm_atlas.host_environment.Service", return_value=service):
+        with patch("slurm_atlas.hosts.environment.Service", return_value=service):
             environment(Mock(), choices)
         self.assertEqual(choices["image"], "atlas-default")
         self.assertEqual(choices["revision"], "custom")
@@ -338,10 +365,10 @@ class SharedHomeExecutionTests(unittest.TestCase):
     def test_compute_processes_share_home_without_saving_sdk_credentials_there(self):
         import sys
         from test_core import MemoryObjects
-        from slurm_atlas.workspace import Catalogue
-        from slurm_atlas.runner import run
-        from slurm_atlas.script import Request
-        from slurm_atlas.shared_workspace import prepare as prepare_workspace
+        from slurm_atlas.storage.catalogue import Catalogue
+        from slurm_atlas.jobs.runner import run
+        from slurm_atlas.jobs.script import Request
+        from slurm_atlas.storage.shared import prepare as prepare_workspace
 
         objects = MemoryObjects()
         catalogue = Catalogue(objects)
@@ -387,8 +414,8 @@ class SharedHomeExecutionTests(unittest.TestCase):
                     )
                 )
                 with (
-                    patch("slurm_atlas.runner.object_store", return_value=objects),
-                    patch("slurm_atlas.runner.emit"),
+                    patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
+                    patch("slurm_atlas.jobs.runner.emit"),
                 ):
                     result = run(
                         {
@@ -411,7 +438,7 @@ class SharedHomeExecutionTests(unittest.TestCase):
 class ShellIntegrationTests(unittest.TestCase):
     def test_fresh_vscode_shell_finds_commands_and_keeps_user_configuration(self):
         import subprocess
-        from slurm_atlas.user_home import install_shell
+        from slurm_atlas.hosts.user_home import install_shell
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -451,7 +478,7 @@ class ShellIntegrationTests(unittest.TestCase):
 
     def test_shell_hook_survives_noninteractive_bashrc_early_return(self):
         import subprocess
-        from slurm_atlas.user_home import install_shell
+        from slurm_atlas.hosts.user_home import install_shell
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -473,7 +500,7 @@ class ShellIntegrationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
 
     def test_shell_configuration_symlinks_are_not_overwritten(self):
-        from slurm_atlas.user_home import install_shell
+        from slurm_atlas.hosts.user_home import install_shell
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

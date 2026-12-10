@@ -8,11 +8,12 @@ from unittest.mock import patch
 
 from prompt_toolkit.document import Document
 import test_commands
-from slurm_atlas import cli, config
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.file_paths import prompt_directory
-from slurm_atlas.human_output import text
-from slurm_atlas.shell_completion import shell_arguments, WorkspaceCompleter
+import slurm_atlas.cli.app as cli
+import slurm_atlas.common.config as config
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.storage.paths import prompt_directory
+from slurm_atlas.cli.output import text
+from slurm_atlas.cli.completion import shell_arguments, WorkspaceCompleter
 
 
 class FileNavigationTests(unittest.TestCase):
@@ -157,8 +158,8 @@ class FileNavigationTests(unittest.TestCase):
         self.command("file", "cd", "data")
         completer = WorkspaceCompleter()
         with (
-            patch("slurm_atlas.core.Core", return_value=self.fixture.core),
-            patch("slurm_atlas.service.Service", return_value=self.s),
+            patch("slurm_atlas.backend.core.Core", return_value=self.fixture.core),
+            patch("slurm_atlas.jobs.service.Service", return_value=self.s),
         ):
             self.assertEqual([c.text for c in completer.paths("o", False)], ["one.txt"])
             self.assertEqual(
@@ -183,7 +184,7 @@ class FileNavigationTests(unittest.TestCase):
         }
         with (
             patch.object(self.s.__class__, "jobs", return_value=jobs) as lookup,
-            patch("slurm_atlas.file_commands.follow") as follow,
+            patch("slurm_atlas.storage.file_commands.follow") as follow,
         ):
             self.command("file", "tail", "-f", "new.log")
         follow.assert_called_once()
@@ -222,9 +223,9 @@ class FileNavigationTests(unittest.TestCase):
 class TerminalOutputTests(unittest.TestCase):
     def main_result(self, argv, value):
         with (
-            patch("slurm_atlas.core.Core"),
+            patch("slurm_atlas.backend.core.Core"),
             patch.object(cli, "dispatch", return_value=value),
-            patch("slurm_atlas.auth.logout_command", return_value=value),
+            patch("slurm_atlas.monitoring.auth.logout_command", return_value=value),
             patch("sys.stdout", io.StringIO()) as stdout,
         ):
             self.assertEqual(cli.main(argv), 0)
@@ -300,7 +301,7 @@ class TerminalOutputTests(unittest.TestCase):
     def test_destructive_commands_without_paths_fail_before_core(self):
         for argv in (["file", "rm", "-r"], ["file", "mkdir"]):
             with (
-                patch("slurm_atlas.core.Core") as core,
+                patch("slurm_atlas.backend.core.Core") as core,
                 patch("sys.stderr", io.StringIO()),
             ):
                 self.assertEqual(cli.main(argv), 2)
@@ -339,5 +340,5 @@ class TerminalOutputTests(unittest.TestCase):
             self.assertIn(expected, values)
 
     def test_offline_path_completion_fails_without_exposing_backend_errors(self):
-        with patch("slurm_atlas.config.read", side_effect=OSError("secret")):
+        with patch("slurm_atlas.common.config.read", side_effect=OSError("secret")):
             self.assertEqual(list(WorkspaceCompleter().paths("", False)), [])

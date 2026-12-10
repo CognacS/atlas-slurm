@@ -310,3 +310,35 @@ configuration-only queries perform no network access. No cookie, token or
 private key is copied into editor preferences or the launcher. Settings backups
 are local private files and may contain unrelated sensitive editor settings;
 keep them out of source control. Re-register after moving the Python environment.
+
+## Cached control code and direct transfers
+
+The local CLI sends only its own library package to a private per-digest host
+cache. Archives have deterministic content hashes, validated paths and an explicit
+dependency contract. Compatible updates redirect future host commands to one
+coherent version; running workloads retain their original code. No user source or
+credential is embedded in the control command line. Credential-bearing RPC input
+travels over pinned SSH stdin, not argv, and is not included in sync logs.
+
+Direct host upload/download use private staging and validated archives over SSH.
+They preserve symbolic links without following them during extraction. Existing
+live files require `--force` before replacement. Uncertain remote mutations are
+not replayed, and their activity pins survive garbage collection until reconciled.
+Staging needs additional disk space; it does not provide a transactional filesystem.
+
+Fixed latest-job SSH targets resolve at connection time. Each outer SSH process
+has its own authenticated allocation/host-key binding; configuration discovery does
+not contact the cluster. Strict host-key checking remains enabled. Local and host
+monitoring cookies remain independent and have the same credential risks described
+above. Any authorized code running as the same host user can access that user's
+private resources; this is not a sandbox against the account owner.
+
+Atlas keeps its managed credentials outside the shared home. Secrets a user manually
+places in shared files (for example a package-index token or a personal Git SSH
+key) are ordinary workspace contents and may enter backups. Use the private
+credential mechanisms described above for Atlas authentication.
+
+Project/image metadata deletion is not proof that S3 contents, historical object
+versions or physical registry layers were removed. The live test required separate
+cleanup of its own S3 prefix. Verify storage retention and garbage collection through
+the available service APIs; do not infer physical deletion from a missing project.

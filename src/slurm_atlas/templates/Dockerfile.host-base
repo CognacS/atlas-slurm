@@ -1,0 +1,5 @@
+# Matches the existing Coder workspace: CUDA 13.2.1, Ubuntu 24.04.
+# Verified official NVIDIA linux/amd64 image, 2026-12-10.
+FROM nvidia/cuda@sha256:0e1f7b8e96fa9ec5e36d4709a38c62df7b5665977446081811c12b8234d874bf
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-pip && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/atlas-runtime

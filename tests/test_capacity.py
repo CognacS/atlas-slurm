@@ -7,9 +7,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from slurm_atlas import capacity, cli
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.monitoring import LoginRequired
+import slurm_atlas.monitoring.capacity as capacity
+import slurm_atlas.cli.app as cli
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.monitoring.client import LoginRequired
 
 
 def sample(metric_value, **labels):
@@ -240,7 +241,7 @@ class CapacityTests(unittest.TestCase):
         self.assertIsNone(row["available"])
 
     def test_legacy_cpu_and_capability_views_do_not_need_monitoring(self):
-        from slurm_atlas.inspection import resource_info
+        from slurm_atlas.jobs.inspection import resource_info
 
         self.core.get.return_value = {"metrics": []}
         with patch.object(
@@ -270,7 +271,7 @@ class CapacityTests(unittest.TestCase):
         for json_mode in (False, True):
             output = io.StringIO()
             with (
-                patch("slurm_atlas.core.Core", return_value=self.core),
+                patch("slurm_atlas.backend.core.Core", return_value=self.core),
                 patch.object(cli, "dispatch", return_value=report),
                 patch("sys.stdout", output),
             ):

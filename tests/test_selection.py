@@ -3,10 +3,10 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.resources import resolve
-from slurm_atlas.script import Request
-from slurm_atlas.selection import select
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.jobs.resources import resolve
+from slurm_atlas.jobs.script import Request
+from slurm_atlas.jobs.selection import select
 
 
 def gpu(name, count=1):
@@ -55,14 +55,14 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaises(AtlasError):
             resolve(Request(gpus=1, gpu_type="A40"), profiles, availability={"a": 8})
 
-    @patch("slurm_atlas.selection.partition_info")
+    @patch("slurm_atlas.jobs.selection.partition_info")
     def test_cpu_submission_does_not_query_monitoring(self, monitoring):
         core = Mock()
         core.profiles.return_value = [{"id": "cpu"}]
         self.assertEqual(select(Request(), core, {})["profile"], "cpu")
         monitoring.assert_not_called()
 
-    @patch("slurm_atlas.selection.partition_info")
+    @patch("slurm_atlas.jobs.selection.partition_info")
     def test_live_verified_mapping_reuses_profiles_and_records_provenance(
         self, monitoring
     ):
@@ -86,7 +86,7 @@ class SelectionTests(unittest.TestCase):
         )
 
     @patch(
-        "slurm_atlas.selection.partition_info",
+        "slurm_atlas.jobs.selection.partition_info",
         side_effect=OSError("secret backend detail"),
     )
     def test_monitoring_failure_falls_back_without_leaking_details(self, monitoring):
@@ -102,7 +102,7 @@ class SelectionTests(unittest.TestCase):
         self.assertIsNone(result["selection"]["available"])
         self.assertNotIn("secret backend detail", output.getvalue())
 
-    @patch("slurm_atlas.selection.partition_info")
+    @patch("slurm_atlas.jobs.selection.partition_info")
     def test_unknown_live_headroom_does_not_become_a_number(self, monitoring):
         core = Mock()
         core.profiles.return_value = [gpu("one")]

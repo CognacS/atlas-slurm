@@ -1,12 +1,11 @@
-# Linux amd64 remote host/editor image. Browser editor binds loopback at runtime.
+# Default SSH host image; users choose and install their editor.
 FROM ATLAS_BASE_IMAGE
 USER 0
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server curl ca-certificates git libstdc++6 && rm -rf /var/lib/apt/lists/* && rm -f /etc/ssh/ssh_host_*
-RUN if id atlas >/dev/null 2>&1; then test "$(id -u atlas)" = 1000; else useradd --non-unique --uid 1000 --create-home --shell /bin/bash --password x atlas; fi && mkdir -p /home/atlas /workspace /run/sshd && chown 1000:1000 /home/atlas /workspace
+# Password authentication is disabled by sshd. An invalid, unlocked hash also
+# permits key authentication when the base image supplied a locked UID 1000.
+RUN if id atlas >/dev/null 2>&1; then test "$(id -u atlas)" = 1000; elif getent passwd 1000 >/dev/null; then usermod --login atlas --home /home/atlas --shell /bin/bash "$(getent passwd 1000 | cut -d: -f1)"; else useradd --uid 1000 --create-home --shell /bin/bash --password x atlas; fi && usermod --password x atlas && mkdir -p /home/atlas /workspace /run/sshd && chown 1000:1000 /home/atlas /workspace
 RUN test -x /opt/atlas-runtime/bin/python || python3 -m venv /opt/atlas-runtime
-RUN python3 -c 'import platform; assert platform.machine() == "x86_64", "Use an architecture-matched code-server archive"'
-RUN curl --fail --location --proto '=https' --tlsv1.2 https://github.com/coder/code-server/releases/download/v4.146.0/code-server-4.146.0-linux-amd64.tar.gz --output /tmp/code-server.tar.gz
-RUN echo 'cf7e82ca5fe1df664d43a43d900c3c9710f8f3403a5e8d0e18f6a12d10d7401b  /tmp/code-server.tar.gz' | sha256sum --check && mkdir -p /opt/code-server && tar -xzf /tmp/code-server.tar.gz --strip-components=1 -C /opt/code-server && rm /tmp/code-server.tar.gz && ln -s /opt/code-server/bin/code-server /usr/local/bin/code-server
 # Package-manager downloads are pinned, checked and cached independently of CLI code.
 COPY src/slurm_atlas/templates/install-host-tools.sh /tmp/install-host-tools.sh
 RUN bash /tmp/install-host-tools.sh && rm /tmp/install-host-tools.sh

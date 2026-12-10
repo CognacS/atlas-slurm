@@ -3,8 +3,8 @@
 import copy
 import unittest
 
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.image_verification import probe_reference
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.backend.images import probe_reference
 
 D = "sha256:" + "a" * 64
 E = "sha256:" + "b" * 64
@@ -126,7 +126,7 @@ class BuildPublicationTests(unittest.TestCase):
         from pathlib import Path
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from slurm_atlas.service import Service
+        from slurm_atlas.jobs.service import Service
         from test_core import MemoryObjects
 
         self.folder = tempfile.TemporaryDirectory()
@@ -170,7 +170,7 @@ class BuildPublicationTests(unittest.TestCase):
     def test_build_publishes_requested_repository_pinned_to_verified_content(self):
         from unittest.mock import patch
 
-        with patch("slurm_atlas.service.identity", return_value=self.candidate):
+        with patch("slurm_atlas.jobs.service.identity", return_value=self.candidate):
             key, reference = self.service.build(self.root, self.dockerfile, "verified")
         self.assertEqual(key, self.candidate)
         self.assertEqual(reference, "registry.example:5000/project/new-candidate@" + D)
@@ -183,7 +183,7 @@ class BuildPublicationTests(unittest.TestCase):
         from unittest.mock import patch
 
         self.marker = False
-        with patch("slurm_atlas.service.identity", return_value=self.candidate):
+        with patch("slurm_atlas.jobs.service.identity", return_value=self.candidate):
             with self.assertRaisesRegex(AtlasError, "did not confirm"):
                 self.service.build(self.root, self.dockerfile, "verified")
         state = self.service.catalogue.read()

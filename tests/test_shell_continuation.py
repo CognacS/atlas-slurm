@@ -9,8 +9,8 @@ from unittest.mock import patch
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from slurm_atlas import cli
-from slurm_atlas.shell_input import ShellHistory, continuation_text, editing_session
+import slurm_atlas.cli.app as cli
+from slurm_atlas.cli.input import ShellHistory, continuation_text, editing_session
 
 
 class ContinuationTests(unittest.TestCase):
@@ -126,8 +126,8 @@ class ContinuationTests(unittest.TestCase):
             return next(lines)
 
         with (
-            patch("slurm_atlas.shell_input.command_reader", return_value=read),
-            patch("slurm_atlas.core.Core"),
+            patch("slurm_atlas.cli.input.command_reader", return_value=read),
+            patch("slurm_atlas.backend.core.Core"),
             patch.object(cli, "dispatch", return_value=0) as dispatch,
         ):
             self.assertEqual(cli.main([]), 0)

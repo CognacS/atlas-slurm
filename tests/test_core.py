@@ -1,14 +1,13 @@
-import copy
 import hashlib
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 
-from slurm_atlas.errors import AtlasError, ConcurrentUpdate
-from slurm_atlas.filesystem import capture, restore
-from slurm_atlas.script import duration, output_path, parse_request
-from slurm_atlas.workspace import Catalogue, merge
+from slurm_atlas.common.errors import AtlasError, ConcurrentUpdate
+from slurm_atlas.storage.filesystem import capture, restore
+from slurm_atlas.jobs.script import duration, output_path, parse_request
+from slurm_atlas.storage.catalogue import Catalogue, merge
 
 
 class MemoryObjects:

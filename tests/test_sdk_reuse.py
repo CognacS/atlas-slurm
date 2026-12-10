@@ -6,11 +6,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from slurm_atlas.core import Core
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.inspection import accessible_runs
-from slurm_atlas.store import S3Objects
-from slurm_atlas.workspace import Catalogue
+from slurm_atlas.backend.core import Core
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.jobs.inspection import accessible_runs
+from slurm_atlas.storage.store import S3Objects
+from slurm_atlas.storage.catalogue import Catalogue
 from test_core import MemoryObjects
 
 
@@ -186,7 +186,7 @@ class ManagedBlobTests(unittest.TestCase):
 
     def test_general_file_creation_remains_conditional(self):
         from botocore.stub import ANY
-        from slurm_atlas.errors import ConcurrentUpdate
+        from slurm_atlas.common.errors import ConcurrentUpdate
 
         self.stub.add_client_error(
             "put_object",

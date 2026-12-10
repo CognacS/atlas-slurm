@@ -11,10 +11,10 @@ from unittest.mock import patch
 import venv
 
 import test_commands
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.script import Request
-from slurm_atlas.shared_workspace import storage_config
-from slurm_atlas.workload_environment import capture, apply
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.jobs.script import Request
+from slurm_atlas.storage.shared import storage_config
+from slurm_atlas.jobs.environment import capture, apply
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -140,7 +140,7 @@ class EnvironmentTests(unittest.TestCase):
         (prefix / "conda-meta").mkdir(parents=True)
         record = capture(self.root, {"CONDA_PREFIX": str(prefix)})
         with patch(
-            "slurm_atlas.workload_environment.shutil.which",
+            "slurm_atlas.jobs.environment.shutil.which",
             side_effect=[None, "/usr/local/bin/micromamba"],
         ):
             environment, command = apply(self.root, record, self.base, ["python3"])
@@ -153,7 +153,7 @@ class EnvironmentTests(unittest.TestCase):
         prefix = self.root / "conda-env"
         (prefix / "conda-meta").mkdir(parents=True)
         record = capture(self.root, {"CONDA_PREFIX": str(prefix)})
-        with patch("slurm_atlas.workload_environment.shutil.which", return_value=None):
+        with patch("slurm_atlas.jobs.environment.shutil.which", return_value=None):
             with self.assertRaisesRegex(AtlasError, "no Conda"):
                 apply(self.root, record, self.base, ["python3"])
         with tempfile.TemporaryDirectory() as outside:
@@ -164,7 +164,7 @@ class EnvironmentTests(unittest.TestCase):
                 capture(self.root, {"VIRTUAL_ENV": str(self.prefix)})
 
     def test_actual_runtime_archive_can_import_the_helper(self):
-        from slurm_atlas.bundle import runtime_archive
+        from slurm_atlas.common.bundle import runtime_archive
 
         archive = self.root / "runtime.zip"
         archive.write_bytes(runtime_archive())
@@ -173,7 +173,7 @@ class EnvironmentTests(unittest.TestCase):
                 sys.executable,
                 "-I",
                 "-c",
-                "import sys; sys.path.insert(0,sys.argv[1]); from slurm_atlas.workload_environment import apply",
+                "import sys; sys.path.insert(0,sys.argv[1]); from slurm_atlas.jobs.environment import apply",
                 str(archive),
             ],
             capture_output=True,
@@ -216,7 +216,7 @@ class SubmissionTests(unittest.TestCase):
         self.service.config["remote_host"] = "host"
         with (
             patch.dict(os.environ, {"VIRTUAL_ENV": str(self.prefix)}),
-            patch("slurm_atlas.service.Path.cwd", return_value=self.root),
+            patch("slurm_atlas.jobs.service.Path.cwd", return_value=self.root),
         ):
             for kwargs in (
                 {"argv": ["python3", "train.py"]},
@@ -227,6 +227,66 @@ class SubmissionTests(unittest.TestCase):
                     self.service.job(key)["workload_environment"]["path"], "training"
                 )
 
+    def test_local_submissions_use_the_workspace_default_not_laptop_packages(self):
+        selected = capture(self.root, {"VIRTUAL_ENV": str(self.prefix)})
+        self.service.catalogue.change(
+            lambda state: state["workspaces"][self.fixture.ws].update(
+                default_environment=selected
+            )
+        )
+        with patch.dict(os.environ, {"VIRTUAL_ENV": "/laptop/environment"}):
+            key = self.service.submit(Request(), argv=["python3", "train.py"])
+        self.assertEqual(self.service.job(key)["workload_environment"], selected)
+
+    def test_new_default_environment_is_shared_and_existing_packages_are_preserved(
+        self,
+    ):
+        from slurm_atlas.jobs.environment import ensure_default, shell_activation
+
+        home = self.root / "home/alice"
+        home.mkdir(parents=True)
+
+        def create(arguments, **kwargs):
+            self.assertEqual(arguments[:3], [sys._base_executable, "-m", "venv"])
+            venv.EnvBuilder(with_pip=False).create(arguments[3])
+            return subprocess.CompletedProcess(arguments, 0)
+
+        with patch(
+            "slurm_atlas.jobs.environment.subprocess.run", side_effect=create
+        ) as build:
+            record = ensure_default(
+                self.service.catalogue, self.fixture.ws, self.root, home
+            )
+            self.assertEqual(record["path"], "home/alice/venvs/default")
+            marker = home / "venvs/default/user-package-marker"
+            marker.write_text("installed")
+            self.assertEqual(
+                ensure_default(
+                    self.service.catalogue, self.fixture.ws, self.root, home
+                ),
+                record,
+            )
+        build.assert_called_once()
+        self.assertEqual(marker.read_text(), "installed")
+        self.assertIn("VIRTUAL_ENV", shell_activation(self.root, record))
+
+    def test_existing_workspace_without_default_policy_is_unchanged(self):
+        from slurm_atlas.jobs.environment import ensure_default
+
+        self.service.catalogue.change(
+            lambda state: state["workspaces"][self.fixture.ws].pop("environment_policy")
+        )
+        with patch("slurm_atlas.jobs.environment.subprocess.run") as build:
+            self.assertIsNone(
+                ensure_default(
+                    self.service.catalogue,
+                    self.fixture.ws,
+                    self.root,
+                    self.root / "home",
+                )
+            )
+        build.assert_not_called()
+
     def test_laptop_environment_is_not_forwarded(self):
         with patch.dict(os.environ, {"VIRTUAL_ENV": "/laptop/environment"}):
             key = self.service.submit(Request(), argv=["python3", "train.py"])
@@ -236,7 +296,7 @@ class SubmissionTests(unittest.TestCase):
         self.service.config["remote_host"] = "host"
         with (
             patch.dict(os.environ, {"VIRTUAL_ENV": "/ephemeral/environment"}),
-            patch("slurm_atlas.service.Path.cwd", return_value=self.root),
+            patch("slurm_atlas.jobs.service.Path.cwd", return_value=self.root),
         ):
             with self.assertRaisesRegex(AtlasError, "shared workspace"):
                 self.service.submit(Request(), argv=["python3", "train.py"])

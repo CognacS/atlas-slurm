@@ -9,22 +9,23 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from slurm_atlas import cli
-from slurm_atlas.bundle import runtime_archive
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.interactive import (
+import slurm_atlas.cli.app as cli
+from slurm_atlas.common.bundle import runtime_archive
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.jobs.interactive import (
     MAX_SECONDS,
     limited,
     owned_job,
     install_alias,
     run_allocation,
     instructions,
+    wait_ready,
 )
-from slurm_atlas.interactive_endpoints import verify_endpoint
-from slurm_atlas.interactive_jump import forwarding_config, refresh
-from slurm_atlas.interactive_runtime import environment_file
-from slurm_atlas.remote_sessions_keys import valid_public_key
-from slurm_atlas.script import Request
+from slurm_atlas.ssh.endpoints import verify_endpoint
+from slurm_atlas.ssh.jump import forwarding_config, refresh
+from slurm_atlas.ssh.server import environment_file
+from slurm_atlas.ssh.keys import valid_public_key
+from slurm_atlas.jobs.script import Request
 from test_remote_sessions import PUBLIC
 
 KEY = "b" * 32
@@ -84,7 +85,7 @@ class LimitsAndCommands(unittest.TestCase):
         self.assertEqual(p.parse_args(["job", "connect", KEY, "--ssh-config"]).id, KEY)
 
     def test_host_exposes_interactive_connection_commands(self):
-        with patch("slurm_atlas.config.remote_interface", return_value=True):
+        with patch("slurm_atlas.common.config.remote_interface", return_value=True):
             p = cli.parser()
         self.assertIn("salloc", p.atlas_commands)
         self.assertIn("job", p.atlas_commands)
@@ -100,15 +101,36 @@ class LimitsAndCommands(unittest.TestCase):
         self.assertIn("SSH:      ssh atlas-job-" + KEY, out.getvalue())
         self.assertIn("01:00:00", out.getvalue())
 
+    def test_waiting_message_is_printed_once_across_repeated_polls(self):
+        service = Mock()
+        service.config = {"project": "test"}
+        queued = {**job(), "state": "PENDING", "interactive": {}}
+        starting = {**job(), "execution_started": True, "interactive": {}}
+        ready = job()
+        with (
+            patch(
+                "slurm_atlas.jobs.interactive.owned_job",
+                side_effect=[queued, queued, queued, starting, ready],
+            ),
+            patch("slurm_atlas.jobs.interactive.verify_endpoint") as verify,
+            patch("slurm_atlas.jobs.interactive.time.sleep") as sleep,
+            patch("sys.stderr", new_callable=io.StringIO) as error,
+        ):
+            self.assertIs(wait_ready(service, KEY), ready)
+        self.assertEqual(error.getvalue().count("queued / preparing allocation"), 1)
+        self.assertEqual(sleep.call_count, 4)
+        verify.assert_called_once_with(service.core, "test", ready)
+        service.cancel.assert_not_called()
+
     def test_transport_disconnect_retains_deadline_and_allocation(self):
         service = Mock()
         args = SimpleNamespace(command="srun", workload=["bash"])
         with (
             patch.dict("os.environ", {"ATLAS_ALLOCATION_ID": ""}),
-            patch("slurm_atlas.interactive.start", return_value=KEY),
-            patch("slurm_atlas.interactive.wait_ready", return_value=job()),
-            patch("slurm_atlas.interactive.instructions"),
-            patch("slurm_atlas.interactive.attach", return_value=255),
+            patch("slurm_atlas.jobs.interactive.start", return_value=KEY),
+            patch("slurm_atlas.jobs.interactive.wait_ready", return_value=job()),
+            patch("slurm_atlas.jobs.interactive.instructions"),
+            patch("slurm_atlas.jobs.interactive.attach", return_value=255),
         ):
             self.assertEqual(run_allocation(args, service, Request()), 255)
         service.cancel.assert_not_called()
@@ -118,11 +140,11 @@ class LimitsAndCommands(unittest.TestCase):
         args = SimpleNamespace(command="srun", workload=["bash"])
         with (
             patch.dict("os.environ", {"ATLAS_ALLOCATION_ID": ""}),
-            patch("slurm_atlas.interactive.start", return_value=KEY),
-            patch("slurm_atlas.interactive.wait_ready", return_value=job()),
-            patch("slurm_atlas.interactive.instructions"),
-            patch("slurm_atlas.interactive.attach", return_value=0),
-            patch("slurm_atlas.interactive.finish") as finish,
+            patch("slurm_atlas.jobs.interactive.start", return_value=KEY),
+            patch("slurm_atlas.jobs.interactive.wait_ready", return_value=job()),
+            patch("slurm_atlas.jobs.interactive.instructions"),
+            patch("slurm_atlas.jobs.interactive.attach", return_value=0),
+            patch("slurm_atlas.jobs.interactive.finish") as finish,
         ):
             self.assertEqual(run_allocation(args, service, Request()), 0)
         finish.assert_called_once_with(service, KEY, 0)
@@ -132,9 +154,9 @@ class LimitsAndCommands(unittest.TestCase):
         service = Mock()
         args = SimpleNamespace(command="salloc", workload=[], no_shell=True)
         with (
-            patch("slurm_atlas.interactive.start", return_value=KEY),
-            patch("slurm_atlas.interactive.wait_ready", return_value=job()),
-            patch("slurm_atlas.interactive.instructions"),
+            patch("slurm_atlas.jobs.interactive.start", return_value=KEY),
+            patch("slurm_atlas.jobs.interactive.wait_ready", return_value=job()),
+            patch("slurm_atlas.jobs.interactive.instructions"),
         ):
             self.assertEqual(run_allocation(args, service, Request()), 0)
         service.cancel.assert_not_called()
@@ -150,9 +172,9 @@ class LimitsAndCommands(unittest.TestCase):
                 "os.environ",
                 {"ATLAS_ALLOCATION_ID": KEY, "ATLAS_ALLOCATION_PROJECT": "test"},
             ),
-            patch("slurm_atlas.interactive.owned_job", return_value=job()),
-            patch("slurm_atlas.interactive.start") as start,
-            patch("slurm_atlas.interactive.attach", return_value=0) as attach,
+            patch("slurm_atlas.jobs.interactive.owned_job", return_value=job()),
+            patch("slurm_atlas.jobs.interactive.start") as start,
+            patch("slurm_atlas.jobs.interactive.attach", return_value=0) as attach,
         ):
             run_allocation(args, service, Request())
         start.assert_not_called()
@@ -164,7 +186,7 @@ class OwnershipAndRoutes(unittest.TestCase):
         service = Mock()
         service.job.return_value = job()
         with patch(
-            "slurm_atlas.interactive.authenticated_username", return_value=OWNER
+            "slurm_atlas.jobs.interactive.authenticated_username", return_value=OWNER
         ):
             self.assertEqual(owned_job(service, KEY)["id"], KEY)
             for change in (
@@ -232,10 +254,12 @@ class OwnershipAndRoutes(unittest.TestCase):
             "jobs": jobs,
         }
         with (
-            patch("slurm_atlas.core.authenticated_username", return_value=OWNER),
-            patch("slurm_atlas.interactive_jump.time.time", return_value=200),
-            patch("slurm_atlas.interactive_jump.update_sshd") as update,
-            patch("slurm_atlas.interactive_jump.atomic_text"),
+            patch(
+                "slurm_atlas.backend.core.authenticated_username", return_value=OWNER
+            ),
+            patch("slurm_atlas.ssh.jump.time.time", return_value=200),
+            patch("slurm_atlas.ssh.jump.update_sshd") as update,
+            patch("slurm_atlas.ssh.jump.atomic_text"),
         ):
             self.assertTrue(
                 refresh(native, catalogue, "project", HOST, Path("/private-host"))
@@ -252,6 +276,30 @@ class OwnershipAndRoutes(unittest.TestCase):
         ):
             with self.assertRaises(AtlasError):
                 valid_public_key(value)
+
+
+class MonitorMigration(unittest.TestCase):
+    def test_recognizes_old_and_current_monitor_only_for_exact_host(self):
+        from slurm_atlas.ssh.jump import _monitor_command
+
+        for module in ("interactive_jump", "ssh.jump"):
+            bootstrap = (
+                "import sys; sys.path.insert(0,'/private/bundle.zip'); "
+                f"from slurm_atlas.{module} import serve; "
+                "serve(sys.argv[1],sys.argv[2])"
+            )
+            command = b"\0".join(
+                arg.encode()
+                for arg in ("python", "-I", "-c", bootstrap, "project", HOST, "")
+            )
+            self.assertTrue(_monitor_command(command, "project", HOST))
+            self.assertFalse(_monitor_command(command, "other-project", HOST))
+            self.assertFalse(_monitor_command(command, "project", KEY))
+            self.assertFalse(
+                _monitor_command(command.replace(b"-c", b"script.py"), "project", HOST)
+            )
+        self.assertFalse(_monitor_command(b"sshd\0-D\0", "project", HOST))
+        self.assertFalse(_monitor_command(b"python\0train.py\0", "project", HOST))
 
 
 class PrivateState(unittest.TestCase):
@@ -271,7 +319,9 @@ class PrivateState(unittest.TestCase):
     def test_managed_ssh_alias_preserves_user_configuration(self):
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch("slurm_atlas.interactive.Path.home", return_value=Path(temporary)),
+            patch(
+                "slurm_atlas.jobs.interactive.Path.home", return_value=Path(temporary)
+            ),
         ):
             ssh = Path(temporary) / ".ssh"
             ssh.mkdir()
@@ -294,7 +344,7 @@ class PrivateState(unittest.TestCase):
                     sys.executable,
                     "-I",
                     "-c",
-                    "import sys; sys.path.insert(0,sys.argv[1]); import slurm_atlas.interactive_runtime; import slurm_atlas.interactive_jump",
+                    "import sys; sys.path.insert(0,sys.argv[1]); import slurm_atlas.ssh.server; import slurm_atlas.ssh.jump",
                     str(archive),
                 ],
                 capture_output=True,
@@ -305,25 +355,25 @@ class PrivateState(unittest.TestCase):
 
 class GPUDefaults(unittest.TestCase):
     def test_cpu_allocations_do_not_require_nvidia_tools(self):
-        from slurm_atlas.interactive_runtime import check_gpu_tools
+        from slurm_atlas.ssh.server import check_gpu_tools
 
-        with patch("slurm_atlas.interactive_runtime.shutil.which") as which:
+        with patch("slurm_atlas.ssh.server.shutil.which") as which:
             check_gpu_tools({"gpus": 0})
         which.assert_not_called()
 
     def test_gpu_allocation_requires_working_nvidia_smi(self):
-        from slurm_atlas.interactive_runtime import check_gpu_tools
+        from slurm_atlas.ssh.server import check_gpu_tools
 
-        with patch("slurm_atlas.interactive_runtime.shutil.which", return_value=None):
+        with patch("slurm_atlas.ssh.server.shutil.which", return_value=None):
             with self.assertRaisesRegex(AtlasError, "missing nvidia-smi"):
                 check_gpu_tools({"gpus": 1})
         with (
             patch(
-                "slurm_atlas.interactive_runtime.shutil.which",
+                "slurm_atlas.ssh.server.shutil.which",
                 return_value="/usr/bin/nvidia-smi",
             ),
             patch(
-                "slurm_atlas.interactive_runtime.subprocess.run",
+                "slurm_atlas.ssh.server.subprocess.run",
                 return_value=SimpleNamespace(returncode=1, stdout=b""),
             ),
         ):
@@ -331,18 +381,18 @@ class GPUDefaults(unittest.TestCase):
                 check_gpu_tools({"gpus": 1})
         with (
             patch(
-                "slurm_atlas.interactive_runtime.shutil.which",
+                "slurm_atlas.ssh.server.shutil.which",
                 return_value="/usr/bin/nvidia-smi",
             ),
             patch(
-                "slurm_atlas.interactive_runtime.subprocess.run",
+                "slurm_atlas.ssh.server.subprocess.run",
                 return_value=SimpleNamespace(returncode=0, stdout=b"GPU\n"),
             ),
         ):
             check_gpu_tools({"gpus": 1})
 
     def test_managed_image_enables_compute_and_utility(self):
-        from slurm_atlas.host_environment import inputs
+        from slurm_atlas.hosts.environment import inputs
 
         dockerfile, _, _ = inputs()
         self.assertIn("ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility", dockerfile)
@@ -369,18 +419,20 @@ class HostMetadataOperations(unittest.TestCase):
             "payload": {"key": KEY, "client": "client", "public": PUBLIC},
         }
         for name, value in (
-            ("slurm_atlas.service.Service", self.service),
-            ("slurm_atlas.core.Core", self.service.core),
+            ("slurm_atlas.jobs.service.Service", self.service),
+            ("slurm_atlas.backend.core.Core", self.service.core),
         ):
             helper = patch(name, return_value=value)
             helper.start()
             self.addCleanup(helper.stop)
-        helper = patch("slurm_atlas.core.authenticated_username", return_value=OWNER)
+        helper = patch(
+            "slurm_atlas.backend.core.authenticated_username", return_value=OWNER
+        )
         helper.start()
         self.addCleanup(helper.stop)
 
     def test_authorizes_public_key_only_on_owned_running_allocation(self):
-        from slurm_atlas.interactive_host import execute
+        from slurm_atlas.hosts.interactive_control import execute
 
         self.assertEqual(execute(self.settings), {"value": True})
         self.assertEqual(
@@ -391,7 +443,7 @@ class HostMetadataOperations(unittest.TestCase):
         self.assertIn("error", execute(self.settings))
 
     def test_foreign_cpu_host_cannot_authorize_or_submit(self):
-        from slurm_atlas.interactive_host import execute
+        from slurm_atlas.hosts.interactive_control import execute
 
         self.state["hosts"][HOST]["owner"] = "other"
         self.assertIn("error", execute(self.settings))
@@ -399,7 +451,7 @@ class HostMetadataOperations(unittest.TestCase):
         self.service.submit.assert_not_called()
 
     def test_completion_preserves_exit_code_and_deadline(self):
-        from slurm_atlas.interactive_host import execute
+        from slurm_atlas.hosts.interactive_control import execute
 
         self.settings.update(action="complete", payload={"key": KEY, "exit_code": 7})
         self.assertEqual(execute(self.settings), {"value": True})
@@ -411,7 +463,7 @@ class HostMetadataOperations(unittest.TestCase):
         self.assertIn("error", execute(self.settings))
 
     def test_cancel_routes_only_to_owned_interactive_allocation(self):
-        from slurm_atlas.interactive_host import execute
+        from slurm_atlas.hosts.interactive_control import execute
 
         self.settings.update(action="cancel", payload={"key": KEY, "force": False})
         self.service.cancel.return_value = True
@@ -421,18 +473,18 @@ class HostMetadataOperations(unittest.TestCase):
         self.assertIn("error", execute(self.settings))
 
     def test_unknown_operation_cannot_execute_an_arbitrary_action(self):
-        from slurm_atlas.interactive_host import execute
+        from slurm_atlas.hosts.interactive_control import execute
 
         self.settings["action"] = "arbitrary-command"
         self.assertIn("error", execute(self.settings))
         self.service.submit.assert_not_called()
 
     def test_host_client_keys_use_native_home_not_shared_home(self):
-        from slurm_atlas.remote_sessions import private_directory
+        from slurm_atlas.hosts.sessions import private_directory
 
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch("slurm_atlas.config.remote_interface", return_value=True),
+            patch("slurm_atlas.common.config.remote_interface", return_value=True),
             patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=temporary)),
             patch.dict(
                 "os.environ",

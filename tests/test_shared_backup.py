@@ -5,13 +5,13 @@ import unittest
 from unittest.mock import patch
 
 import test_commands
-from slurm_atlas import config
-from slurm_atlas.cli import dispatch, parser
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.filesystem import restore
-from slurm_atlas.shared_backup import initialize, SharedBackup, MARKER
-from slurm_atlas.shared_workspace import storage_config
-from slurm_atlas.script import Request
+import slurm_atlas.common.config as config
+from slurm_atlas.cli.app import dispatch, parser
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.storage.filesystem import restore
+from slurm_atlas.storage.live_backup import initialize, SharedBackup, MARKER
+from slurm_atlas.storage.shared import storage_config
+from slurm_atlas.jobs.script import Request
 
 
 class SharedBackupTests(unittest.TestCase):
@@ -38,6 +38,83 @@ class SharedBackupTests(unittest.TestCase):
         self.writer, _ = self.catalogue.begin(self.workspace, "host-test")
         self.backup = SharedBackup(
             self.catalogue, self.workspace, self.root, self.writer
+        )
+
+    def test_missing_volume_never_publishes_an_empty_complete_checkpoint(self):
+        (self.root / "important").write_text("keep")
+        self.backup.save()
+        original = self.catalogue.read()["workspaces"][self.workspace][
+            "complete_checkpoint"
+        ]
+        (self.root / MARKER).unlink()
+        with self.assertRaisesRegex(AtlasError, "storage is unavailable"):
+            self.backup.save()
+        saved = self.catalogue.read()["workspaces"][self.workspace]
+        self.assertEqual(saved["complete_checkpoint"], original)
+        self.assertIn("important", self.catalogue.manifest(original["head"])["files"])
+
+    def test_sync_logs_count_only_uploaded_changes_and_exclude_contents(self):
+        import json
+
+        secret = "private file contents must never enter logs"
+        (self.root / "data").write_text(secret)
+        self.backup.save()
+        self.backup.save()
+        records = [
+            json.loads(self.catalogue.objects.get(key)[0])
+            for key in self.catalogue.objects.list("sync-logs/" + self.workspace + "/")
+        ]
+        self.assertEqual(len(records), 2)
+        self.assertEqual(
+            sorted(row["uploaded_bytes"] for row in records), [0, len(secret)]
+        )
+        self.assertEqual(sorted(row["uploaded_files"] for row in records), [0, 1])
+        self.assertNotIn(secret, json.dumps(records))
+        self.assertTrue(all(row["outcome"] == "SAVED" for row in records))
+
+    def test_complete_checkpoint_survives_partial_save_and_garbage_collection(self):
+        from slurm_atlas.storage.filesystem import capture
+
+        (self.root / "data").write_text("complete")
+        self.backup.save()
+        first = self.catalogue.read()["workspaces"][self.workspace][
+            "complete_checkpoint"
+        ]
+        (self.root / "data").write_text("new partial data")
+        # A concurrent writer makes one unrelated path uncertain. The stable
+        # changes may be published, but do not replace the complete checkpoint.
+        original_capture = capture
+
+        def partial(*arguments, **kwargs):
+            files, busy = original_capture(*arguments, **kwargs)
+            return files, ["changing"]
+
+        with patch("slurm_atlas.storage.live_backup.capture", side_effect=partial):
+            self.assertFalse(self.backup.save())
+        saved = self.catalogue.read()["workspaces"][self.workspace]
+        self.assertEqual(saved["complete_checkpoint"], first)
+        self.assertFalse(saved["partial_backup"]["complete"])
+        self.catalogue.finish(self.writer)
+        self.catalogue.collect()
+        destination = self.mount / "complete-checkpoint"
+        restore(
+            destination, self.catalogue.manifest(first["head"]), self.catalogue.objects
+        )
+        self.assertEqual((destination / "data").read_text(), "complete")
+
+    def test_garbage_collection_cannot_drop_an_uncertain_started_file_operation(self):
+        from slurm_atlas.storage.shared import active_operations
+
+        writer, _ = self.catalogue.begin(self.workspace, "file-uncertain", lease=-1)
+        self.catalogue.change(
+            lambda state: state["writers"][writer].update(
+                file_operation={"started": 1, "mutation": True, "host": "test"}
+            )
+        )
+        self.catalogue.collect()
+        self.assertIn(writer, self.catalogue.read()["writers"])
+        self.assertEqual(
+            len(active_operations(self.catalogue.read(), self.workspace)), 1
         )
 
     def test_changed_files_only_deletions_and_marker_exclusion(self):
@@ -85,6 +162,18 @@ class SharedBackupTests(unittest.TestCase):
         (self.root / "checkpoint").write_text("saved")
         self.backup.save()
         alternate = {**self.storage, "root": str(self.mount / "restored")}
+        with self.assertRaisesRegex(AtlasError, "explicitly select"):
+            initialize(self.catalogue, alternate, self.workspace)
+        self.catalogue.change(
+            lambda state: state["workspaces"][self.workspace].update(
+                recovery={
+                    "state": "RESTORING",
+                    "checkpoint": state["workspaces"][self.workspace][
+                        "complete_checkpoint"
+                    ],
+                }
+            )
+        )
         initialized = initialize(self.catalogue, alternate, self.workspace)
         self.assertEqual((initialized / "checkpoint").read_text(), "saved")
         self.assertTrue((initialized / MARKER).exists())
@@ -92,7 +181,8 @@ class SharedBackupTests(unittest.TestCase):
     def test_failed_restore_does_not_publish_partial_initialized_directory(self):
         alternate = {**self.storage, "root": str(self.mount / "failed")}
         with patch(
-            "slurm_atlas.shared_backup.restore", side_effect=OSError("failed download")
+            "slurm_atlas.storage.live_backup.restore",
+            side_effect=OSError("failed download"),
         ):
             with self.assertRaises(OSError):
                 initialize(self.catalogue, alternate, self.workspace)
@@ -149,7 +239,8 @@ class SharedBackupTests(unittest.TestCase):
 
     def test_changing_files_are_not_a_complete_shutdown_backup(self):
         with patch(
-            "slurm_atlas.shared_backup.capture", return_value=({}, ["active-file"])
+            "slurm_atlas.storage.live_backup.capture",
+            return_value=({}, ["active-file"]),
         ):
             self.assertFalse(self.backup.save())
         self.assertEqual(
@@ -320,7 +411,7 @@ class SharedBackupTests(unittest.TestCase):
         self.backup.save()
         head = self.backup.head
         with patch(
-            "slurm_atlas.shared_backup.capture",
+            "slurm_atlas.storage.live_backup.capture",
             return_value=(
                 {"missing-parent/file": {"type": "file"}},
                 ["missing-parent"],

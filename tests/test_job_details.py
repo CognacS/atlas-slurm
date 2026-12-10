@@ -9,11 +9,11 @@ from unittest.mock import patch, Mock
 
 import test_commands
 import test_accounting
-from slurm_atlas import cli
-from slurm_atlas.errors import AtlasError, ProjectStateMissing
-from slurm_atlas.job_details import native_resources
-from slurm_atlas.queue_monitoring import resource_details
-from slurm_atlas.store import encoded
+import slurm_atlas.cli.app as cli
+from slurm_atlas.common.errors import AtlasError, ProjectStateMissing
+from slurm_atlas.jobs.details import native_resources
+from slurm_atlas.jobs.queue_monitoring import resource_details
+from slurm_atlas.storage.store import encoded
 
 
 PROFILES = [{"id": "2xa40-shared", "resources": {"limits": {"nvidia.com/gpu": "2"}}}]
@@ -69,7 +69,7 @@ class JobDetailTests(unittest.TestCase):
         self.core.profiles = Mock(return_value=copy.deepcopy(PROFILES))
         self.fixture.monitoring.stop()
         self.monitoring = patch(
-            "slurm_atlas.queue_monitoring.observe_queue",
+            "slurm_atlas.jobs.queue_monitoring.observe_queue",
             return_value={"jobs": [], "unidentified": [], "warnings": []},
         )
         self.observe = self.monitoring.start()
@@ -99,7 +99,7 @@ class JobDetailTests(unittest.TestCase):
     def invoke(self, argv):
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch("slurm_atlas.core.Core", return_value=self.core),
+            patch("slurm_atlas.backend.core.Core", return_value=self.core),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
@@ -245,7 +245,7 @@ class JobDetailTests(unittest.TestCase):
         self.archive()
         with (
             patch(
-                "slurm_atlas.service.Service.reconcile",
+                "slurm_atlas.jobs.service.Service.reconcile",
                 side_effect=AssertionError("reconcile"),
             ),
             patch.object(self.core.storage, "put", side_effect=AssertionError("write")),
@@ -417,7 +417,7 @@ class ResourceDetailTests(unittest.TestCase):
     ):
         from contextlib import contextmanager
         import test_queue
-        from slurm_atlas.queue_monitoring import observe_queue
+        from slurm_atlas.jobs.queue_monitoring import observe_queue
 
         @contextmanager
         def session(_):
@@ -447,13 +447,13 @@ class ResourceDetailTests(unittest.TestCase):
 
         def execute(limit_age):
             with (
-                patch("slurm_atlas.queue_monitoring.monitoring_session", session),
+                patch("slurm_atlas.jobs.queue_monitoring.monitoring_session", session),
                 patch(
-                    "slurm_atlas.queue_monitoring.discover_sources",
+                    "slurm_atlas.jobs.queue_monitoring.discover_sources",
                     return_value=("tenant", "global"),
                 ),
                 patch(
-                    "slurm_atlas.capacity.instant_vector",
+                    "slurm_atlas.monitoring.capacity.instant_vector",
                     side_effect=[
                         rows,
                         [test_queue.sample({}, 5)],

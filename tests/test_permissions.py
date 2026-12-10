@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from slurm_atlas.permissions import DeniedProjects, credential_scope, DENIAL_TTL
+from slurm_atlas.backend.permissions import DeniedProjects, credential_scope, DENIAL_TTL
 
 
 def token(subject, issuer="issuer", expiry=100):
@@ -41,7 +41,7 @@ class PermissionCacheTests(unittest.TestCase):
             cache.path("project").write_text("not JSON")
             self.assertFalse(cache.contains("project"))
             with patch(
-                "slurm_atlas.permissions.tempfile.mkstemp",
+                "slurm_atlas.backend.permissions.tempfile.mkstemp",
                 side_effect=OSError("readonly"),
             ):
                 cache.remember("project")
@@ -87,7 +87,7 @@ class PermissionCacheTests(unittest.TestCase):
         import io
         from types import SimpleNamespace
         from digitalhub.utils.exceptions import ForbiddenError
-        from slurm_atlas.inspection import accessible_runs
+        from slurm_atlas.jobs.inspection import accessible_runs
 
         def partial(_):
             yield {"id": "readable-first-page"}

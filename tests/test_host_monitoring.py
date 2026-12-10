@@ -8,10 +8,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from slurm_atlas import auth, host_login, host_monitoring
-from slurm_atlas.cli import parser
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.monitoring import LoginRequired
+import slurm_atlas.monitoring.auth as auth
+import slurm_atlas.monitoring.host_login as host_login
+import slurm_atlas.monitoring.host_agent as host_monitoring
+from slurm_atlas.cli.app import parser
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.monitoring.client import LoginRequired
 
 IDENTITY = {
     "username": "alice",
@@ -45,14 +47,16 @@ class FakeClient:
 
 class AgentTests(unittest.TestCase):
     def setUp(self):
-        p = patch("slurm_atlas.auth.core_identity", return_value=dict(IDENTITY))
+        p = patch(
+            "slurm_atlas.monitoring.auth.core_identity", return_value=dict(IDENTITY)
+        )
         p.start()
         self.addCleanup(p.stop)
-        p = patch("slurm_atlas.core.Core")
+        p = patch("slurm_atlas.backend.core.Core")
         p.start()
         self.addCleanup(p.stop)
         self.agent = host_monitoring.Agent()
-        p = patch("slurm_atlas.host_monitoring.MonitoringSession", FakeClient)
+        p = patch("slurm_atlas.monitoring.host_agent.MonitoringSession", FakeClient)
         p.start()
         self.addCleanup(p.stop)
 
@@ -95,7 +99,8 @@ class AgentTests(unittest.TestCase):
                 self.install(identity={**IDENTITY, key: "other"})
             self.assertIs(self.agent.client, original)
         with patch(
-            "slurm_atlas.auth.check_identity", side_effect=AtlasError("different user")
+            "slurm_atlas.monitoring.auth.check_identity",
+            side_effect=AtlasError("different user"),
         ):
             with self.assertRaises(AtlasError):
                 self.install()
@@ -116,7 +121,9 @@ class AgentTests(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                with patch("slurm_atlas.host_monitoring.location", return_value=path):
+                with patch(
+                    "slurm_atlas.monitoring.host_agent.location", return_value=path
+                ):
                     with self.assertRaises(LoginRequired):
                         host_monitoring.rpc({"action": "status"})
                     host_monitoring.rpc(
@@ -160,21 +167,22 @@ class BridgeTests(unittest.TestCase):
     def test_status_never_copies_local_cookie_or_opens_browser(self):
         with (
             patch(
-                "slurm_atlas.auth.monitoring_session", side_effect=self.local_session
+                "slurm_atlas.monitoring.auth.monitoring_session",
+                side_effect=self.local_session,
             ),
-            patch("slurm_atlas.monitoring.verify", return_value={}),
-            patch("slurm_atlas.config.remote_interface", return_value=False),
-            patch("slurm_atlas.auth.core_identity", return_value=IDENTITY),
+            patch("slurm_atlas.monitoring.client.verify", return_value={}),
+            patch("slurm_atlas.common.config.remote_interface", return_value=False),
+            patch("slurm_atlas.monitoring.auth.core_identity", return_value=IDENTITY),
             patch(
-                "slurm_atlas.host_login.target",
+                "slurm_atlas.monitoring.host_login.target",
                 return_value=("project", "key", {"name": "login"}),
             ),
             patch(
-                "slurm_atlas.host_login.remote_call",
+                "slurm_atlas.monitoring.host_login.remote_call",
                 return_value={"login_required": True},
             ),
-            patch("slurm_atlas.monitoring.capture_cookie") as capture,
-            patch("slurm_atlas.auth.SessionStore") as store,
+            patch("slurm_atlas.monitoring.client.capture_cookie") as capture,
+            patch("slurm_atlas.monitoring.auth.SessionStore") as store,
         ):
             result = host_login.login(self.args("--status"), SimpleNamespace())
         self.assertEqual(result["monitoring"], "login_required")
@@ -192,24 +200,25 @@ class BridgeTests(unittest.TestCase):
 
         with (
             patch(
-                "slurm_atlas.auth.monitoring_session", side_effect=self.local_session
+                "slurm_atlas.monitoring.auth.monitoring_session",
+                side_effect=self.local_session,
             ),
-            patch("slurm_atlas.monitoring.verify", return_value={}),
-            patch("slurm_atlas.config.remote_interface", return_value=False),
-            patch("slurm_atlas.auth.core_identity", return_value=IDENTITY),
+            patch("slurm_atlas.monitoring.client.verify", return_value={}),
+            patch("slurm_atlas.common.config.remote_interface", return_value=False),
+            patch("slurm_atlas.monitoring.auth.core_identity", return_value=IDENTITY),
             patch(
-                "slurm_atlas.host_login.target",
+                "slurm_atlas.monitoring.host_login.target",
                 return_value=("project", "key", {"name": "login"}),
             ),
-            patch("slurm_atlas.host_login.remote_call", side_effect=remote),
+            patch("slurm_atlas.monitoring.host_login.remote_call", side_effect=remote),
             patch(
-                "slurm_atlas.monitoring.capture_cookie",
+                "slurm_atlas.monitoring.client.capture_cookie",
                 return_value="fresh-browser-session",
             ) as capture,
-            patch("slurm_atlas.monitoring.MonitoringSession", FakeClient),
-            patch("slurm_atlas.monitoring.verify", return_value={}),
+            patch("slurm_atlas.monitoring.client.MonitoringSession", FakeClient),
+            patch("slurm_atlas.monitoring.client.verify", return_value={}),
             patch("sys.stdin.isatty", return_value=True),
-            patch("slurm_atlas.auth.SessionStore") as store,
+            patch("slurm_atlas.monitoring.auth.SessionStore") as store,
         ):
             result = host_login.login(self.args(), SimpleNamespace())
         self.assertEqual(requests[1]["cookie"], "fresh-browser-session")
@@ -220,12 +229,13 @@ class BridgeTests(unittest.TestCase):
 
     def test_remote_monitoring_does_not_create_persistent_session_store(self):
         with (
-            patch("slurm_atlas.config.remote_interface", return_value=True),
-            patch("slurm_atlas.auth.core_identity", return_value=IDENTITY),
+            patch("slurm_atlas.common.config.remote_interface", return_value=True),
+            patch("slurm_atlas.monitoring.auth.core_identity", return_value=IDENTITY),
             patch(
-                "slurm_atlas.host_monitoring.rpc", return_value={"identity": IDENTITY}
+                "slurm_atlas.monitoring.host_agent.rpc",
+                return_value={"identity": IDENTITY},
             ),
-            patch("slurm_atlas.auth.SessionStore") as store,
+            patch("slurm_atlas.monitoring.auth.SessionStore") as store,
         ):
             with auth.monitoring_session(SimpleNamespace()) as (client, identity):
                 self.assertIsInstance(client, host_monitoring.RemoteClient)
@@ -234,9 +244,9 @@ class BridgeTests(unittest.TestCase):
 
     def test_remote_session_rejects_agent_from_another_identity(self):
         with (
-            patch("slurm_atlas.auth.core_identity", return_value=IDENTITY),
+            patch("slurm_atlas.monitoring.auth.core_identity", return_value=IDENTITY),
             patch(
-                "slurm_atlas.host_monitoring.rpc",
+                "slurm_atlas.monitoring.host_agent.rpc",
                 return_value={"identity": {**IDENTITY, "tenant": "other"}},
             ),
         ):
@@ -249,7 +259,7 @@ class BridgeTests(unittest.TestCase):
             parent = Path(temporary)
             parent.chmod(0o755)
             with patch(
-                "slurm_atlas.config.locate", return_value=parent / "session.json"
+                "slurm_atlas.common.config.locate", return_value=parent / "session.json"
             ):
                 with self.assertRaises(AtlasError):
                     host_monitoring.location()
@@ -265,13 +275,13 @@ class BridgeTests(unittest.TestCase):
             returncode=0, stdout=b'{"result": {"identity": {}}}'
         )
         with (
-            patch("slurm_atlas.ssh_transport.proxy_tunnel", tunnel),
+            patch("slurm_atlas.ssh.transport.proxy_tunnel", tunnel),
             patch(
-                "slurm_atlas.remote_sessions.connection_files",
+                "slurm_atlas.hosts.sessions.connection_files",
                 return_value=(["ssh", "-F", "private-config"], "host"),
             ),
             patch(
-                "slurm_atlas.host_login.subprocess.run", return_value=completed
+                "slurm_atlas.hosts.control.subprocess.run", return_value=completed
             ) as execute,
         ):
             host_login.remote_call(
@@ -296,13 +306,13 @@ class BridgeTests(unittest.TestCase):
                 get_current_profile=lambda: "native",
             ),
         )
-        with patch("slurm_atlas.config.remote_interface", return_value=False):
+        with patch("slurm_atlas.common.config.remote_interface", return_value=False):
             with self.assertRaises(AtlasError):
                 auth.core_identity(core)
         with (
-            patch("slurm_atlas.config.remote_interface", return_value=True),
+            patch("slurm_atlas.common.config.remote_interface", return_value=True),
             patch(
-                "slurm_atlas.config.read",
+                "slurm_atlas.common.config.read",
                 return_value={
                     "remote_host": "key",
                     "monitoring_core_origin": "https://core.example",
@@ -316,21 +326,22 @@ class BridgeTests(unittest.TestCase):
     def test_noninteractive_login_does_not_start_browser(self):
         with (
             patch(
-                "slurm_atlas.auth.monitoring_session", side_effect=self.local_session
+                "slurm_atlas.monitoring.auth.monitoring_session",
+                side_effect=self.local_session,
             ),
-            patch("slurm_atlas.monitoring.verify", return_value={}),
-            patch("slurm_atlas.config.remote_interface", return_value=False),
-            patch("slurm_atlas.auth.core_identity", return_value=IDENTITY),
+            patch("slurm_atlas.monitoring.client.verify", return_value={}),
+            patch("slurm_atlas.common.config.remote_interface", return_value=False),
+            patch("slurm_atlas.monitoring.auth.core_identity", return_value=IDENTITY),
             patch(
-                "slurm_atlas.host_login.target",
+                "slurm_atlas.monitoring.host_login.target",
                 return_value=("project", "key", {"name": "login"}),
             ),
             patch(
-                "slurm_atlas.host_login.remote_call",
+                "slurm_atlas.monitoring.host_login.remote_call",
                 return_value={"login_required": True},
             ),
             patch("sys.stdin.isatty", return_value=False),
-            patch("slurm_atlas.monitoring.capture_cookie") as capture,
+            patch("slurm_atlas.monitoring.client.capture_cookie") as capture,
         ):
             with self.assertRaisesRegex(AtlasError, "local terminal"):
                 host_login.login(self.args(), SimpleNamespace())

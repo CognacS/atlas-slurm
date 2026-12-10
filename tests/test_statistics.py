@@ -9,10 +9,10 @@ from unittest.mock import Mock, patch
 
 import test_commands
 import test_accounting
-from slurm_atlas import cli
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.statistics import identity_row
-from slurm_atlas.statistics_metrics import (
+import slurm_atlas.cli.app as cli
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.jobs.statistics import identity_row
+from slurm_atlas.jobs.statistics_metrics import (
     CPU,
     MEMORY,
     GPU,
@@ -265,15 +265,18 @@ class MeasurementTests(unittest.TestCase):
 
         jobs = [{**job(), "native_id": "run-" + str(i)} for i in range(9)]
         with (
-            patch("slurm_atlas.statistics_metrics.monitoring_session", session),
+            patch("slurm_atlas.jobs.statistics_metrics.monitoring_session", session),
             patch(
-                "slurm_atlas.statistics_metrics.time", Mock(time=Mock(return_value=NOW))
+                "slurm_atlas.jobs.statistics_metrics.time",
+                Mock(time=Mock(return_value=NOW)),
             ),
             patch(
-                "slurm_atlas.statistics_metrics.discover_sources",
+                "slurm_atlas.jobs.statistics_metrics.discover_sources",
                 return_value=("tenant", "global"),
             ),
-            patch("slurm_atlas.capacity.instant_vector", return_value=[]) as query,
+            patch(
+                "slurm_atlas.monitoring.capacity.instant_vector", return_value=[]
+            ) as query,
         ):
             result = observe_statistics(Mock(), jobs)
         self.assertEqual(query.call_count, 3)
@@ -284,7 +287,7 @@ class MeasurementTests(unittest.TestCase):
 
     def test_auth_failure_has_safe_diagnostic_not_server_or_cookie_text(self):
         with patch(
-            "slurm_atlas.statistics_metrics.monitoring_session",
+            "slurm_atlas.jobs.statistics_metrics.monitoring_session",
             side_effect=AtlasError("secret-text"),
         ):
             result = observe_statistics(Mock(), [job()])
@@ -303,7 +306,7 @@ class StatisticsCommandTests(unittest.TestCase):
         self.core = self.fixture.core
         self.core.runs = Mock(return_value=[native()])
         self.measurement = patch(
-            "slurm_atlas.statistics_metrics.observe_statistics",
+            "slurm_atlas.jobs.statistics_metrics.observe_statistics",
             return_value={
                 "jobs": {"native": project()},
                 "warnings": [],
@@ -319,7 +322,7 @@ class StatisticsCommandTests(unittest.TestCase):
     def invoke(self, argv):
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch("slurm_atlas.core.Core", return_value=self.core),
+            patch("slurm_atlas.backend.core.Core", return_value=self.core),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
@@ -348,7 +351,10 @@ class StatisticsCommandTests(unittest.TestCase):
             self.assertEqual(err, "")
 
     def test_missing_jobs_is_rejected_before_backend_initialization(self):
-        with patch("slurm_atlas.core.Core") as core, patch("sys.stderr", io.StringIO()):
+        with (
+            patch("slurm_atlas.backend.core.Core") as core,
+            patch("sys.stderr", io.StringIO()),
+        ):
             self.assertEqual(cli.main(["sstat"]), 2)
             core.assert_not_called()
 
@@ -390,7 +396,7 @@ class StatisticsCommandTests(unittest.TestCase):
             self.observe.assert_not_called()
 
     def test_archived_running_state_without_core_is_not_proof_of_live_execution(self):
-        from slurm_atlas.store import encoded
+        from slurm_atlas.storage.store import encoded
 
         self.core.runs.return_value = []
         self.core.storage.put(
@@ -430,7 +436,7 @@ class StatisticsCommandTests(unittest.TestCase):
     def test_read_only_and_no_per_job_reconciliation_or_history_enumeration(self):
         with (
             patch(
-                "slurm_atlas.service.Service.reconcile",
+                "slurm_atlas.jobs.service.Service.reconcile",
                 side_effect=AssertionError("reconcile"),
             ),
             patch.object(self.core.storage, "put", side_effect=AssertionError("write")),

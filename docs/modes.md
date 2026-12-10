@@ -21,7 +21,8 @@ ready host, or use `--host NAME` explicitly. The host retains its separate in-me
 There is one package and no mode-selection prompt, mode-switch command or public
 mode flag. The private configuration written during host provisioning identifies
 the host interface. This is a presentation choice, not a security boundary.
-Existing running hosts keep their installed CLI until updated or replaced.
+Compatible CLI source updates are cached privately on the next host interaction.
+Environment/dependency changes require explicit host replacement.
 
 Inside a compute allocation, the allocation's `srun` shim still runs a step in
 that allocation. On a login host, `srun` submits an independent job. The interface
@@ -57,3 +58,12 @@ that writing stopped. Changes without a complete checkpoint also block release.
 Restoring a checkpoint over a live volume remains guarded; it does not overwrite
 files behind running jobs. Live concurrent writes use filesystem semantics and
 have no artifact merge-conflict variants.
+
+## Preferred terminal and transfer interface
+
+Use `atlas host connect` for a native Linux terminal; file utility commands and
+local prompt aliases are deprecated. `atlas host upload` and `atlas host download`
+use direct SSH with `-r` and explicit `--force`, and require a ready host. Existing
+`atlas file` transfers retain the artifact/helper fallback for compatibility.
+Use `atlas backup` for checkpoint metadata, saving and retention. See the
+[host guide](remote-host.md) for examples and recovery constraints.

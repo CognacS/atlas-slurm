@@ -63,4 +63,15 @@ See [security](security.md). Editor behavior follows [prompt_toolkit's prompt/se
 
 ## Workspace browsing
 
-The prompt includes a local `[file:/path]` hint. Inside the shell, cd/pwd/ls/tree/stat/cat/tail/find/du/mkdir/cp/mv/rm are aliases for remote file commands. Tab completes commands and supported saved workspace paths on request. Outside the shell, use `atlas file ...`. This does not change job execution directories. See [file navigation](file-navigation.md).
+The prompt shows the selected project, image and workspace, for example
+`atlas PROJECT/IMAGE/WORKSPACE>`.
+
+For example, `atlas slurm-atlas-gpu-test-854bd990/atlas-default/work>` means:
+
+- **Project:** `slurm-atlas-gpu-test-854bd990`, the Atlas project containing your resources.
+- **Image:** `atlas-default`, the selected environment image used by the host and compute jobs.
+- **Workspace:** `work`, the shared storage containing your files, persistent home and installed user environments.
+
+The image provides the base environment; the workspace keeps your changes in shared storage.
+Use `atlas host connect` for a native terminal and file browsing. Deprecated file commands and local shell aliases remain
+available for compatibility; see [file navigation](file-navigation.md).

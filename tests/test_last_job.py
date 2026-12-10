@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_commands
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.job_ids import expand_last, last_submitted, service_id
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.jobs.ids import expand_last, last_submitted, service_id
 
 OLD = "a" * 32
 LAST = "b" * 32
@@ -95,7 +95,7 @@ class LastJobTests(unittest.TestCase):
             args = argparse.Namespace(command=command, project=None, **{field: value})
             before = copy.deepcopy(vars(args))
             with patch(
-                "slurm_atlas.job_ids.last_submitted", return_value=LAST
+                "slurm_atlas.jobs.ids.last_submitted", return_value=LAST
             ) as resolve:
                 result = expand_last(args, self.core, {"project": "test"})
             resolve.assert_called_once()
@@ -104,7 +104,7 @@ class LastJobTests(unittest.TestCase):
             self.assertEqual(vars(args), before)
 
     def test_every_job_reference_argument_accepts_last_in_both_interfaces(self):
-        from slurm_atlas.cli import parser
+        from slurm_atlas.cli.app import parser
 
         commands = [
             (["squeue", "-j", "@last"], "jobs"),
@@ -120,13 +120,15 @@ class LastJobTests(unittest.TestCase):
             for command in ("ls", "tree", "stat", "cat", "tail", "mkdir", "rm")
         ]
         for remote in (False, True):
-            with patch("slurm_atlas.config.remote_interface", return_value=remote):
+            with patch(
+                "slurm_atlas.common.config.remote_interface", return_value=remote
+            ):
                 definitions = parser()
                 for argv, field in commands + ([] if remote else files):
                     with self.subTest(remote=remote, argv=argv):
                         args = definitions.parse_args(argv)
                         with patch(
-                            "slurm_atlas.job_ids.last_submitted", return_value=LAST
+                            "slurm_atlas.jobs.ids.last_submitted", return_value=LAST
                         ) as resolve:
                             result = expand_last(args, self.core, {"project": "test"})
                         resolve.assert_called_once()
@@ -135,7 +137,7 @@ class LastJobTests(unittest.TestCase):
                         )
 
     def test_job_reference_help_documents_last(self):
-        from slurm_atlas.cli import parser
+        from slurm_atlas.cli.app import parser
 
         def check(definition):
             for action in definition._actions:
@@ -159,7 +161,7 @@ class LastJobTests(unittest.TestCase):
             argparse.Namespace(command="host", name="@last"),
             argparse.Namespace(command="file", id="@last", path="@last", job=None),
         ):
-            with patch("slurm_atlas.job_ids.last_submitted") as resolve:
+            with patch("slurm_atlas.jobs.ids.last_submitted") as resolve:
                 self.assertIs(expand_last(args, self.core, {"project": "test"}), args)
             resolve.assert_not_called()
 
@@ -202,9 +204,10 @@ class LastJobTests(unittest.TestCase):
     def test_selected_project_scope_is_bound_before_dispatch(self):
         with (
             patch(
-                "slurm_atlas.cli.COMMAND_HANDLERS", {"scancel": Mock(return_value=None)}
+                "slurm_atlas.cli.app.COMMAND_HANDLERS",
+                {"scancel": Mock(return_value=None)},
             ) as handlers,
-            patch("slurm_atlas.job_ids.last_submitted", return_value=LAST),
+            patch("slurm_atlas.jobs.ids.last_submitted", return_value=LAST),
         ):
             self.fixture.command("--project", "selected-project", "scancel", "@last")
         args, _, choices = handlers["scancel"].call_args.args

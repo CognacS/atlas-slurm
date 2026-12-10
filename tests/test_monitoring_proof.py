@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from slurm_atlas.errors import AtlasError
+from slurm_atlas.common.errors import AtlasError
 
-from slurm_atlas import monitoring as proof
+import slurm_atlas.monitoring.client as proof
 
 BASE = "https://monitor.example"
 

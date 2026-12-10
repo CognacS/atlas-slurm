@@ -4,9 +4,17 @@ This is the queue of ideas to revisit after the first version. It is not the Atl
 
 Agreed first-version scope lives in [design-discussion.md](../README.md). The initial `srun` supports foreground commands only.
 
-## Top priority — installer and distribution (F-016)
+## First priority — agreed simplification and recovery implementation
 
-Promoted to first priority on 2026-12-10 at the user's request. Pause the Getting
+Promoted above the installer on 2026-12-10. Implement the confirmed scope in
+[the simplification audit](redundancy-audit.md), preserving existing behavior
+where commands are deprecated and validating changes in tested stages. The
+installer follows this work; no package publication is authorized implicitly.
+
+## Next priority — installer and distribution (F-016)
+
+Originally promoted to first priority on 2026-12-10; it now follows the approved
+simplification implementation. Pause the Getting
 started/recovery/workflow interview while deciding how users install and launch
 the application on macOS, Linux and Windows.
 
@@ -33,6 +41,9 @@ to implement further changes.
    requesting an allocation, connecting with VS Code, running jobs, inspecting
    output/status and stopping resources. Explain which commands run locally or
    on the host, what is a one-time setup, and what must be repeated for each job.
+   Explain every part of the `PROJECT/IMAGE/WORKSPACE` prompt, including what
+   `atlas-default` means and how the environment image differs from shared files;
+   reuse the example in [the interactive shell guide](interactive-shell.md#workspace-browsing).
 3. **Artifact recovery after volume failure.** Discuss how to restore a workspace
    from artifact backups when the shared volume is lost or unavailable. Establish
    what is actually backed up, how to verify the latest usable backup, expected
@@ -45,6 +56,17 @@ to implement further changes.
    connection/reconnection, time limits, backups, recovery and cleanup. Identify
    confusing steps, repeated work, slow operations and opportunities for safe
    automatic defaults, then agree on priorities.
+
+## Recovery follow-up — design confirmed, implementation pending
+
+The 2026-12-10 discussion in [design-discussion.md](design-discussion.md#recovery-discussion--2026-12-10)
+settles checkpoint selection, complete-checkpoint/image retention, sync logging,
+job termination gates and automatic host restoration. The user confirmed the
+consolidated plan on 2026-12-10. Implementation is pending; the installer remains
+the top priority.
+
+Automatic workload resubmission after workspace recovery is deferred. Recovery
+restores files and the login host; users explicitly launch subsequent workloads.
 
 ## Implemented follow-ups
 
@@ -191,3 +213,12 @@ semantics and has no special interactive mode. See [interactive jobs](interactiv
 Host-submitted `srun` and `sbatch` now inherit a selected shared venv/Conda
 environment without exporting the submitter's full shell environment. General
 Slurm `--export` support remains deferred.
+
+## Live verification completed
+
+The approved CPU-only default-image, shared-environment and replacement-volume
+recovery cycle passed on 2026-12-10. Test hosts and volume owners were stopped;
+the project, registrations and current S3 test objects were removed. See
+[the verification report](live-verification.md) for fixes, evidence and limits.
+Installer/distribution remains the next priority. GPU validation of the new
+CUDA recipe remains a separate future check.

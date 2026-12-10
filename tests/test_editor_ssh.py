@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from slurm_atlas import editor_ssh
-from slurm_atlas.errors import AtlasError
+import slurm_atlas.ssh.legacy_editor_ssh as editor_ssh
+from slurm_atlas.common.errors import AtlasError
 
 
 class EditorSshTests(unittest.TestCase):
@@ -21,13 +21,13 @@ class EditorSshTests(unittest.TestCase):
         self.settings.parent.mkdir(parents=True)
         self.settings.write_text(json.dumps({"project": "test"}))
         self.home_patch = patch(
-            "slurm_atlas.editor_ssh.ssh_home", return_value=self.home
+            "slurm_atlas.ssh.legacy_editor_ssh.ssh_home", return_value=self.home
         )
         self.home_patch.start()
         self.addCleanup(self.home_patch.stop)
 
     def test_config_queries_do_not_connect_even_without_a_running_job(self):
-        with patch("slurm_atlas.last_ssh.prepare") as prepare:
+        with patch("slurm_atlas.ssh.latest.prepare") as prepare:
             args = editor_ssh.configuration(["-G", "atlas-test-last"])
         prepare.assert_not_called()
         self.assertEqual(
@@ -37,7 +37,7 @@ class EditorSshTests(unittest.TestCase):
         self.assertIn("Host atlas-test-last", Path(args[1]).read_text())
 
     def test_each_connection_refreshes_exact_target_and_uses_its_private_config(self):
-        with patch("slurm_atlas.last_ssh.prepare") as prepare:
+        with patch("slurm_atlas.ssh.latest.prepare") as prepare:
             for _ in range(2):
                 args = editor_ssh.configuration(
                     [
@@ -59,7 +59,7 @@ class EditorSshTests(unittest.TestCase):
     def test_failed_resolution_never_executes_stale_configuration(self):
         (self.settings.parent / "target.conf").write_text("old target")
         with patch(
-            "slurm_atlas.last_ssh.prepare",
+            "slurm_atlas.ssh.latest.prepare",
             side_effect=AtlasError("allocation has ended"),
         ):
             with self.assertRaisesRegex(AtlasError, "ended"):
@@ -114,11 +114,11 @@ class EditorSshTests(unittest.TestCase):
         receiver.chmod(0o700)
         code = (
             "import os; from pathlib import Path; from unittest.mock import patch; "
-            "from slurm_atlas import editor_ssh; "
-            "\nwith patch('slurm_atlas.editor_ssh.ssh_home', return_value=Path("
+            "import slurm_atlas.ssh.legacy_editor_ssh as editor_ssh; "
+            "\nwith patch('slurm_atlas.ssh.legacy_editor_ssh.ssh_home', return_value=Path("
             + repr(str(self.home))
             + ")), "
-            "patch('slurm_atlas.last_ssh.prepare', side_effect=lambda path: os.read(0, 65536)):\n"
+            "patch('slurm_atlas.ssh.latest.prepare', side_effect=lambda path: os.read(0, 65536)):\n"
             " editor_ssh.main(['--ssh', "
             + repr(str(receiver))
             + ", '--', 'atlas-test-last', 'sh'])"
@@ -143,7 +143,7 @@ class EditorSshTests(unittest.TestCase):
 
     def test_launcher_executes_real_ssh_with_unchanged_remote_command(self):
         args = ["--ssh", "/usr/bin/ssh", "--", "personal", "echo --ssh sensitive"]
-        with patch("slurm_atlas.editor_ssh.os.execv") as execute:
+        with patch("slurm_atlas.ssh.legacy_editor_ssh.os.execv") as execute:
             editor_ssh.main(args)
         execute.assert_called_once_with(
             "/usr/bin/ssh", ["/usr/bin/ssh", "personal", "echo --ssh sensitive"]

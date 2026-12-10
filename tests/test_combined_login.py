@@ -6,11 +6,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from slurm_atlas import auth, host_login, monitoring
-from slurm_atlas.auth_display import LoginDisplay
-from slurm_atlas.cli import parser
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.monitoring import LoginRequired
+import slurm_atlas.monitoring.auth as auth
+import slurm_atlas.monitoring.host_login as host_login
+import slurm_atlas.monitoring.client as monitoring
+from slurm_atlas.cli.auth_display import LoginDisplay
+from slurm_atlas.cli.app import parser
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.monitoring.client import LoginRequired
 import test_commands
 
 IDENTITY = {
@@ -188,22 +190,25 @@ class CombinedTests(unittest.TestCase):
             ["login", "--host", "login", *(["--status"] if status else [])]
         )
         with (
-            patch("slurm_atlas.config.remote_interface", return_value=False),
-            patch("slurm_atlas.auth.core_identity", return_value=IDENTITY),
-            patch("slurm_atlas.auth.monitoring_session", side_effect=local),
+            patch("slurm_atlas.common.config.remote_interface", return_value=False),
+            patch("slurm_atlas.monitoring.auth.core_identity", return_value=IDENTITY),
+            patch("slurm_atlas.monitoring.auth.monitoring_session", side_effect=local),
             patch(
-                "slurm_atlas.host_login.target",
+                "slurm_atlas.monitoring.host_login.target",
                 return_value=("project", "key", {"name": "login"}),
             ),
-            patch("slurm_atlas.host_login.remote_call", side_effect=remote),
-            patch("slurm_atlas.host_login.verified_cookie", side_effect=validate),
-            patch("slurm_atlas.monitoring.verify", return_value={}),
+            patch("slurm_atlas.monitoring.host_login.remote_call", side_effect=remote),
             patch(
-                "slurm_atlas.monitoring.capture_cookies",
+                "slurm_atlas.monitoring.host_login.verified_cookie",
+                side_effect=validate,
+            ),
+            patch("slurm_atlas.monitoring.client.verify", return_value={}),
+            patch(
+                "slurm_atlas.monitoring.client.capture_cookies",
                 return_value=("new-local", "new-host"),
             ) as pair,
             patch(
-                "slurm_atlas.monitoring.capture_cookie",
+                "slurm_atlas.monitoring.client.capture_cookie",
                 return_value="new-host" if host_missing else "new-local",
             ) as single,
             patch("sys.stdin.isatty", return_value=True),
@@ -327,9 +332,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(host_login.selected_host(fixture.core), "mine")
         args = parser().parse_args(["login", "--status"])
         with (
-            patch("slurm_atlas.auth.core_identity", return_value=IDENTITY),
+            patch("slurm_atlas.monitoring.auth.core_identity", return_value=IDENTITY),
             patch(
-                "slurm_atlas.host_login.login", return_value={"combined": True}
+                "slurm_atlas.monitoring.host_login.login",
+                return_value={"combined": True},
             ) as combined,
         ):
             self.assertEqual(auth.login_command(args, fixture.core), {"combined": True})

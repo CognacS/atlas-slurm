@@ -8,9 +8,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from slurm_atlas import auth, cli
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.monitoring import LoginRequired
+import slurm_atlas.monitoring.auth as auth
+import slurm_atlas.cli.app as cli
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.monitoring.client import LoginRequired
 
 
 class Keyring:
@@ -129,7 +130,9 @@ class LoginTests(unittest.TestCase):
         self.backend.start()
         self.addCleanup(self.backend.stop)
         self.core = core()
-        discovery = patch("slurm_atlas.host_login.selected_host", return_value=None)
+        discovery = patch(
+            "slurm_atlas.monitoring.host_login.selected_host", return_value=None
+        )
         discovery.start()
         self.addCleanup(discovery.stop)
 
@@ -239,7 +242,7 @@ class LoginTests(unittest.TestCase):
         with (
             patch.object(auth, "logout_command", return_value={"removed": 0}) as logout,
             patch(
-                "slurm_atlas.core.Core",
+                "slurm_atlas.backend.core.Core",
                 side_effect=AssertionError("Core must not be constructed"),
             ),
             patch("sys.stdout", new_callable=io.StringIO),
@@ -285,7 +288,7 @@ class LoginTests(unittest.TestCase):
                 auth.subprocess, "run", return_value=SimpleNamespace(returncode=0)
             ) as run,
             patch("digitalhub.stores.client.factory.client_factory.reset"),
-            patch("slurm_atlas.core.Core", return_value=replacement),
+            patch("slurm_atlas.backend.core.Core", return_value=replacement),
             patch.object(auth, "monitoring_session", side_effect=session),
             patch.object(auth, "verify", return_value={"authenticated": True}),
         ):

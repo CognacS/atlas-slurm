@@ -4,7 +4,12 @@ Run Slurm-style batch scripts on Atlas, with durable named workspaces stored in 
 
 The interactive shell supports arrow-key editing, Up/Down command recall and persistent local history. Prefix a command with a space to exclude it from history. Restart an already running shell after updating. See [interactive shell](docs/interactive-shell.md) for keys, storage and clearing history.
 
-## Remote host and editor
+## Source organization
+
+Implementation modules are grouped into `cli`, `jobs`, `hosts`, `ssh`, `storage`,
+`monitoring`, `backend` and `common`. See [the package layout](docs/package-layout.md).
+
+## Remote login host
 
 ```console
 atlas login
@@ -14,8 +19,9 @@ ssh atlas-PROJECT
 ```
 
 Use the actual alias printed by startup. It is also available in VS Code Remote
-SSH. A default Python/Git environment, shared workspace/user home and editor are
-prepared automatically. In the host terminal, clone/edit files and use bare
+SSH. A default CUDA/Python/Git environment and shared workspace/user home are
+prepared for new hosts. Use any SSH-compatible editor. In the host terminal,
+clone/edit files and use bare
 `sbatch`, `srun`, `squeue`, and the other supported Slurm names. Independent jobs
 mount the same live files; periodic S3 backups provide recovery.
 
@@ -260,7 +266,7 @@ The implementation separates command parsing, application operations, pure tree 
 
 Workspace file content uses boto3's managed uploads through the SDK-provided S3 client, including multipart uploads for large files. Mutable catalogue updates retain conditional writes to protect concurrent saves. Run inspection reuses SDK pagination while preserving readable results if a later page is denied.
 
-See [runner lifecycle](docs/runner-lifecycle.md), [saved workspace behavior](docs/workspaces.md), [security](docs/security.md) and the [feature queue](docs/feature-backlog.md). Multi-node/MPI, arrays, dependencies, compute-allocation PTYs, GPU editor/debugging, arbitrary signals, environment import and advanced build options remain deferred. The experimental CPU host and tunneled browser editor are described above. The displayed Atlas queue/GPU partitions are implemented; explicit scheduling partition selection is not.
+See [runner lifecycle](docs/runner-lifecycle.md), [saved workspace behavior](docs/workspaces.md), [security](docs/security.md) and the [feature queue](docs/feature-backlog.md). Multi-node/MPI, arrays, dependencies, compute-allocation PTYs, GPU editor/debugging, arbitrary signals, environment import and advanced build options remain deferred. The optional CPU login host is described above. Browser-editor commands are deprecated. The displayed Atlas queue/GPU partitions are implemented; explicit scheduling partition selection is not.
 
 Local installations provide the complete CLI; provisioned login hosts provide
 bare Slurm terminal commands and a Slurm-only `atlas` prompt. Local file commands

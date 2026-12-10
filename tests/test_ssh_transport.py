@@ -5,8 +5,8 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.ssh_transport import proxy_settings, proxy_tunnel, CHUNK
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.ssh.transport import proxy_settings, proxy_tunnel, CHUNK
 from websockets.sync.server import serve
 
 
@@ -70,7 +70,7 @@ class TransportTests(unittest.TestCase):
             # Plain WS is limited to this in-process loopback test. Production
             # settings reject HTTP and require the SDK-configured HTTPS origin.
             with patch(
-                "slurm_atlas.ssh_transport.proxy_settings",
+                "slurm_atlas.ssh.transport.proxy_settings",
                 return_value=(f"ws://127.0.0.1:{port}/ssh", {}),
             ):
                 with proxy_tunnel(Mock(), "p", "n") as local:
@@ -94,7 +94,7 @@ class TransportTests(unittest.TestCase):
 
     def test_proxycommand_preserves_binary_data_in_both_directions(self):
         import io
-        from slurm_atlas.ssh_transport import stream_connection
+        from slurm_atlas.ssh.transport import stream_connection
 
         left, right = socket.socketpair()
         payload = bytes(range(256)) * 1024
@@ -117,7 +117,7 @@ class TransportTests(unittest.TestCase):
     def test_failures_do_not_print_credentials_or_backend_diagnostics(self):
         with (
             patch(
-                "slurm_atlas.ssh_transport.proxy_settings",
+                "slurm_atlas.ssh.transport.proxy_settings",
                 return_value=("wss://proxy.example/ssh", {"Authorization": "secret"}),
             ),
             patch(

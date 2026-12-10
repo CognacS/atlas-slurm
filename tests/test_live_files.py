@@ -7,17 +7,17 @@ import unittest
 from unittest.mock import patch
 
 import test_commands
-from slurm_atlas import live_files
-from slurm_atlas.cli import parser, dispatch
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.shared_backup import initialize, SharedBackup, MARKER
-from slurm_atlas.shared_workspace import (
+import slurm_atlas.storage.live_files as live_files
+from slurm_atlas.cli.app import parser, dispatch
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.storage.live_backup import initialize, SharedBackup, MARKER
+from slurm_atlas.storage.shared import (
     storage_config,
     active_operations,
     backup_allowed,
 )
-from slurm_atlas.volume_files import operate, normalize, install
-from slurm_atlas.shell_completion import shell_arguments, WorkspaceCompleter
+from slurm_atlas.storage.volume_files import operate, normalize, install
+from slurm_atlas.cli.completion import shell_arguments, WorkspaceCompleter
 from prompt_toolkit.document import Document
 
 
@@ -56,13 +56,14 @@ class LiveFilesTests(unittest.TestCase):
     def dispatch(self, *arguments):
         def execute(service, settings, host):
             with patch(
-                "slurm_atlas.runner.object_store", return_value=self.service.objects
+                "slurm_atlas.jobs.runner.object_store",
+                return_value=self.service.objects,
             ):
                 live_files.run(settings)
 
         with (
-            patch("slurm_atlas.live_files.host_for", return_value=None),
-            patch("slurm_atlas.live_files.launch", side_effect=execute),
+            patch("slurm_atlas.storage.live_files.host_for", return_value=None),
+            patch("slurm_atlas.storage.live_files.launch", side_effect=execute),
         ):
             return dispatch(
                 parser().parse_args(["file", *arguments]), self.fixture.core
@@ -164,9 +165,9 @@ class LiveFilesTests(unittest.TestCase):
 
     def test_lost_acknowledgement_is_not_replayed_and_pin_is_retained(self):
         with (
-            patch("slurm_atlas.live_files.host_for", return_value=None),
+            patch("slurm_atlas.storage.live_files.host_for", return_value=None),
             patch(
-                "slurm_atlas.live_files.launch",
+                "slurm_atlas.storage.live_files.launch",
                 side_effect=TimeoutError("lost response"),
             ) as launch,
         ):
@@ -252,8 +253,8 @@ class LiveFilesTests(unittest.TestCase):
             )
         )
         with (
-            patch("slurm_atlas.live_files.host_for", return_value=None),
-            patch("slurm_atlas.live_files.launch") as launch,
+            patch("slurm_atlas.storage.live_files.host_for", return_value=None),
+            patch("slurm_atlas.storage.live_files.launch") as launch,
         ):
             with self.assertRaisesRegex(AtlasError, "draining"):
                 self.dispatch("mkdir", "blocked")
@@ -298,8 +299,11 @@ class LiveFilesTests(unittest.TestCase):
             "arguments": {"file_command": "mkdir"},
         }
         with (
-            patch("slurm_atlas.runner.object_store", return_value=self.service.objects),
-            patch("slurm_atlas.volume_files.operate") as operation,
+            patch(
+                "slurm_atlas.jobs.runner.object_store",
+                return_value=self.service.objects,
+            ),
+            patch("slurm_atlas.storage.volume_files.operate") as operation,
         ):
             self.assertEqual(live_files.run(settings), 1)
         operation.assert_not_called()
@@ -340,7 +344,7 @@ class LiveFilesTests(unittest.TestCase):
         (source / "new").write_text("replacement")
         (self.root / "target").mkdir()
         (self.root / "target/original").write_text("keep me")
-        from slurm_atlas import volume_files
+        import slurm_atlas.storage.volume_files as volume_files
 
         original = volume_files.copy_into
 
@@ -349,7 +353,7 @@ class LiveFilesTests(unittest.TestCase):
                 raise OSError("disk full")
             return original(staged, parent, name)
 
-        with patch("slurm_atlas.volume_files.copy_into", side_effect=fail):
+        with patch("slurm_atlas.storage.volume_files.copy_into", side_effect=fail):
             with self.assertRaisesRegex(AtlasError, "original destination retained"):
                 install(self.root, "target", source, force=True, recursive=True)
         backups = list(self.root.glob(".atlas-backup-*"))
@@ -362,7 +366,9 @@ class LiveFilesTests(unittest.TestCase):
 
 class InterfaceTests(unittest.TestCase):
     def test_remote_parser_and_completion_only_offer_slurm_and_authentication(self):
-        with patch("slurm_atlas.config.read", return_value={"remote_host": "host"}):
+        with patch(
+            "slurm_atlas.common.config.read", return_value={"remote_host": "host"}
+        ):
             definitions = parser()
             self.assertIn("sbatch", definitions.atlas_commands)
             self.assertIn("login", definitions.atlas_commands)
@@ -386,7 +392,9 @@ class InterfaceTests(unittest.TestCase):
             self.assertIn("squeue", completions)
 
     def test_local_installation_remains_complete_without_project_selection(self):
-        with patch("slurm_atlas.config.read", side_effect=AtlasError("no selection")):
+        with patch(
+            "slurm_atlas.common.config.read", side_effect=AtlasError("no selection")
+        ):
             self.assertIn("host", parser().atlas_commands)
             self.assertIn("file", parser().atlas_commands)
             self.assertEqual(shell_arguments("ls"), ["file", "ls"])

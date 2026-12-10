@@ -10,9 +10,9 @@ from digitalhub.utils.exceptions import ForbiddenError
 
 import test_commands
 import test_cancellation
-from slurm_atlas import cli
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.job_ids import (
+import slurm_atlas.cli.app as cli
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.jobs.ids import (
     display_ids,
     abbreviations,
     filter_rows,
@@ -122,7 +122,9 @@ class QueueAndInspection(unittest.TestCase):
             ],
             "warnings": [],
         }
-        with patch("slurm_atlas.queue_monitoring.observe_queue", return_value=observed):
+        with patch(
+            "slurm_atlas.jobs.queue_monitoring.observe_queue", return_value=observed
+        ):
             with self.assertRaisesRegex(AtlasError, "Ambiguous"):
                 self.fixture.command("scontrol", "show", "job", "abcde")
             self.core.runs.return_value = []
@@ -135,7 +137,7 @@ class QueueAndInspection(unittest.TestCase):
 
     def test_statistics_resolve_owned_prefix_before_metrics(self):
         with patch(
-            "slurm_atlas.statistics_metrics.observe_statistics",
+            "slurm_atlas.jobs.statistics_metrics.observe_statistics",
             return_value={"jobs": {}, "warnings": [], "observed_at": None},
         ):
             self.assertEqual(
@@ -151,8 +153,8 @@ class QueueAndInspection(unittest.TestCase):
         before = copy.deepcopy(result)
         for argv, short in ((["squeue"], True), (["squeue", "--full-ids"], False)):
             with (
-                patch("slurm_atlas.core.Core"),
-                patch("slurm_atlas.cli.dispatch", return_value=result),
+                patch("slurm_atlas.backend.core.Core"),
+                patch("slurm_atlas.cli.app.dispatch", return_value=result),
                 patch("sys.stdout", new_callable=io.StringIO) as output,
             ):
                 self.assertEqual(cli.main(argv), 0)
@@ -165,8 +167,8 @@ class QueueAndInspection(unittest.TestCase):
                 self.assertIn(A, output.getvalue())
                 self.assertIn(C, output.getvalue())
         with (
-            patch("slurm_atlas.core.Core"),
-            patch("slurm_atlas.cli.dispatch", return_value=result),
+            patch("slurm_atlas.backend.core.Core"),
+            patch("slurm_atlas.cli.app.dispatch", return_value=result),
             patch("sys.stdout", new_callable=io.StringIO) as output,
         ):
             self.assertEqual(cli.main(["squeue", "--json"]), 0)
@@ -184,7 +186,7 @@ class CancellationPrefixes(unittest.TestCase):
         self.fixture.runs["one"] = [test_cancellation.native(A)]
         self.fixture.core.profiles.return_value = []
         observer = patch(
-            "slurm_atlas.queue_monitoring.observe_queue",
+            "slurm_atlas.jobs.queue_monitoring.observe_queue",
             return_value={"jobs": [], "warnings": []},
         )
         self.observer = observer.start()

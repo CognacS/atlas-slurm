@@ -7,9 +7,9 @@ import os
 import unittest
 from unittest.mock import Mock, patch
 
-from slurm_atlas import cli
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.sorting import selected_order, sort_rows
+import slurm_atlas.cli.app as cli
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.cli.sorting import selected_order, sort_rows
 
 
 class SortingTests(unittest.TestCase):
@@ -153,7 +153,7 @@ class SortingTests(unittest.TestCase):
 
     def test_bad_sort_fails_before_backend_initialization(self):
         with (
-            patch("slurm_atlas.core.Core") as core,
+            patch("slurm_atlas.backend.core.Core") as core,
             patch("sys.stderr", io.StringIO()) as stderr,
         ):
             self.assertEqual(cli.main(["squeue", "--sort=priority"]), 2)
@@ -204,7 +204,7 @@ class SortingTests(unittest.TestCase):
             with (
                 patch.dict(cli.COMMAND_HANDLERS, {"squeue": handler}),
                 patch.object(cli.config, "read", return_value={}),
-                patch("slurm_atlas.core.Core"),
+                patch("slurm_atlas.backend.core.Core"),
                 patch("sys.stdout", io.StringIO()) as stdout,
             ):
                 self.assertEqual(cli.main(argv), 0)

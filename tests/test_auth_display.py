@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from slurm_atlas import cli
-from slurm_atlas.auth_display import LoginDisplay
+import slurm_atlas.cli.app as cli
+from slurm_atlas.cli.auth_display import LoginDisplay
 
 
 REPORT = {
@@ -32,8 +32,8 @@ class LoginDisplayTests(unittest.TestCase):
             return report
 
         with (
-            patch("slurm_atlas.core.Core", return_value=SimpleNamespace()),
-            patch("slurm_atlas.auth.login_command", side_effect=login),
+            patch("slurm_atlas.backend.core.Core", return_value=SimpleNamespace()),
+            patch("slurm_atlas.monitoring.auth.login_command", side_effect=login),
             patch("sys.stdout", output),
             patch("sys.stderr", errors),
         ):
@@ -74,7 +74,7 @@ class LoginDisplayTests(unittest.TestCase):
 
         errors = io.StringIO()
         with (
-            patch("slurm_atlas.core.Core", side_effect=UnauthorizedError()),
+            patch("slurm_atlas.backend.core.Core", side_effect=UnauthorizedError()),
             patch("sys.stderr", errors),
         ):
             self.assertEqual(cli.main(["squeue"]), 2)

@@ -12,7 +12,7 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from slurm_atlas.shell_input import ShellHistory, command_reader, history_path
+from slurm_atlas.cli.input import ShellHistory, command_reader, history_path
 
 
 class ShellInputTests(unittest.TestCase):
@@ -129,7 +129,7 @@ class ShellInputTests(unittest.TestCase):
     def test_nonterminal_input_does_not_create_editor_or_history(self):
         with (
             patch("sys.stdin.isatty", return_value=False),
-            patch("slurm_atlas.shell_input.PromptSession") as session,
+            patch("slurm_atlas.cli.input.PromptSession") as session,
         ):
             self.assertIs(command_reader(), input)
         session.assert_not_called()
@@ -137,6 +137,6 @@ class ShellInputTests(unittest.TestCase):
 
     def test_platform_state_directory_is_reused(self):
         with patch(
-            "slurm_atlas.shell_input.user_state_path", return_value=self.path.parent
+            "slurm_atlas.cli.input.user_state_path", return_value=self.path.parent
         ):
             self.assertEqual(history_path(), self.path)

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from slurm_atlas.storage_credentials import RenewableClient, sdk_client
+from slurm_atlas.storage.credentials import RenewableClient, sdk_client
 
 
 class StorageCredentialTests(unittest.TestCase):

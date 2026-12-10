@@ -3,8 +3,8 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.session_storage import create_volume, require_volume
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.storage.session import create_volume, require_volume
 
 
 class SessionVolumeTests(unittest.TestCase):
@@ -12,8 +12,6 @@ class SessionVolumeTests(unittest.TestCase):
         core = Mock()
         core.http.execute_request.side_effect = [
             {"id": "workflow"},
-            {"id": "build-task"},
-            {"id": "build-run"},
             {"id": "pipeline-task"},
             {"id": "owner-run"},
         ]
@@ -43,7 +41,7 @@ class SessionVolumeTests(unittest.TestCase):
 
     def test_records_owner_before_returning_claim(self):
         core = self.core()
-        core.get.side_effect = [{"status": {"state": "COMPLETED"}}, self.claim()]
+        core.get.side_effect = [self.claim()]
         record = Mock()
         result = create_volume(core, "project", "a" * 32, 64000000, record)
         self.assertEqual(result, ("session-claim", "owner-run"))
@@ -63,13 +61,12 @@ class SessionVolumeTests(unittest.TestCase):
         ):
             core = self.core()
             core.get.side_effect = [
-                {"status": {"state": "COMPLETED"}},
                 claim,
                 {"status": {"state": "ERROR"}},
             ]
             record = Mock()
             with (
-                patch("slurm_atlas.session_storage.time.sleep"),
+                patch("slurm_atlas.storage.session.time.sleep"),
                 self.assertRaises(AtlasError),
             ):
                 create_volume(core, "project", "a" * 32, 64, record)
@@ -81,18 +78,28 @@ class SessionVolumeTests(unittest.TestCase):
         import base64
 
         core = self.core()
-        core.get.side_effect = [{"status": {"state": "COMPLETED"}}, self.claim()]
+        core.get.side_effect = [self.claim()]
         create_volume(core, "project", "a" * 32, 64, Mock())
         request = core.http.execute_request.call_args_list[0].args[0]
         source = base64.b64decode(
             request.options["json"]["spec"]["source"]["base64"]
         ).decode()
+        import json
+
+        compiled = json.loads(
+            base64.b64decode(request.options["json"]["spec"]["build"]["base64"])
+        )
+        self.assertEqual(
+            compiled,
+            {"entrypoint": "hold", "templates": [{"name": "hold", "suspend": {}}]},
+        )
+        self.assertEqual(core.http.execute_request.call_count, 3)
         self.assertIn('Suspend(name="hold")', source)
         self.assertNotIn("active_deadline_seconds", source)
         core.project.assert_not_called()
 
     def test_stops_workflow_without_local_hera_entity_loader(self):
-        from slurm_atlas.session_storage import stop_volume
+        from slurm_atlas.storage.session import stop_volume
 
         core = Mock()
         core.get.return_value = {"status": {"state": "RUNNING"}}
@@ -104,7 +111,7 @@ class SessionVolumeTests(unittest.TestCase):
         stop_volume(core, "project", "owner")
         core.http.execute_request.assert_not_called()
 
-    def test_build_failure_never_submits_pipeline(self):
+    def test_failed_pipeline_is_not_retried(self):
         core = self.core()
         core.get.return_value = {"status": {"state": "ERROR"}}
         with self.assertRaises(AtlasError):

@@ -5,22 +5,22 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from slurm_atlas.runner import run
-from slurm_atlas.script import Request
-from slurm_atlas.workspace import Catalogue
+from slurm_atlas.jobs.runner import run
+from slurm_atlas.jobs.script import Request
+from slurm_atlas.storage.catalogue import Catalogue
 from test_core import MemoryObjects
 
 
 class RunnerTests(unittest.TestCase):
     def setUp(self):
-        patcher = patch("slurm_atlas.runner.emit")
+        patcher = patch("slurm_atlas.jobs.runner.emit")
         self.events = patcher.start()
         self.addCleanup(patcher.stop)
 
     def test_injected_step_bootstrap_preserves_arguments_and_exit_code(self):
         import os
         import subprocess
-        from slurm_atlas.bundle import source
+        from slurm_atlas.common.bundle import source
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -90,9 +90,11 @@ class RunnerTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("slurm_atlas.runner.object_store", return_value=objects),
-            patch("slurm_atlas.runner.threading.Thread", side_effect=delayed_control),
-            patch("slurm_atlas.runner.subprocess.Popen", side_effect=service_exit),
+            patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
+            patch(
+                "slurm_atlas.jobs.runner.threading.Thread", side_effect=delayed_control
+            ),
+            patch("slurm_atlas.jobs.runner.subprocess.Popen", side_effect=service_exit),
         ):
             code = run(
                 {
@@ -112,7 +114,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(saved["exit_code"], 130)
 
     def test_event_decoding_handles_record_and_chunk_boundaries(self):
-        from slurm_atlas.events import decode
+        from slurm_atlas.jobs.events import decode
 
         self.assertEqual(
             list(
@@ -124,7 +126,7 @@ class RunnerTests(unittest.TestCase):
     def test_short_foreground_job_replays_saved_output_without_native_logs(self):
         import io
         from types import SimpleNamespace
-        from slurm_atlas.job_io import follow
+        from slurm_atlas.jobs.io import follow
 
         objects = MemoryObjects()
         c = Catalogue(objects)
@@ -137,7 +139,7 @@ class RunnerTests(unittest.TestCase):
         )
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("slurm_atlas.runner.object_store", return_value=objects),
+            patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
         ):
             self.assertEqual(
                 run(
@@ -172,7 +174,7 @@ class RunnerTests(unittest.TestCase):
         )
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("slurm_atlas.runner.object_store", return_value=objects),
+            patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
         ):
             code = run(
                 {
@@ -198,7 +200,7 @@ class RunnerTests(unittest.TestCase):
         import signal
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from slurm_atlas.job_io import follow
+        from slurm_atlas.jobs.io import follow
 
         service = SimpleNamespace(
             job=lambda key: {"state": "PENDING", "execution_started": False},
@@ -208,13 +210,13 @@ class RunnerTests(unittest.TestCase):
         def interrupt(_):
             signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
 
-        with patch("slurm_atlas.job_io.time.sleep", side_effect=interrupt):
+        with patch("slurm_atlas.jobs.io.time.sleep", side_effect=interrupt):
             with self.assertRaises(KeyboardInterrupt):
                 follow(service, "job")
         service.cancel.assert_called_once_with("job")
 
     def test_status_write_failure_cannot_skip_final_save(self):
-        from slurm_atlas.errors import AtlasError
+        from slurm_atlas.common.errors import AtlasError
 
         objects = MemoryObjects()
         c = Catalogue(objects)
@@ -240,7 +242,7 @@ class RunnerTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("slurm_atlas.runner.object_store", return_value=objects),
+            patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
             patch.object(objects, "put", side_effect=fail_completing),
         ):
             code = run(
@@ -298,9 +300,9 @@ class RunnerTests(unittest.TestCase):
         started = time.monotonic()
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("slurm_atlas.runner.object_store", return_value=objects),
+            patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
             patch(
-                "slurm_atlas.runner.os.fdopen",
+                "slurm_atlas.jobs.runner.os.fdopen",
                 side_effect=lambda fd, mode: FullLog(fd)
                 if mode == "wb"
                 else fdopen(fd, mode),
@@ -355,7 +357,7 @@ class RunnerTests(unittest.TestCase):
             )
             with (
                 tempfile.TemporaryDirectory() as root,
-                patch("slurm_atlas.runner.object_store", return_value=objects),
+                patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
             ):
                 code = run(
                     {
@@ -388,7 +390,7 @@ class RunnerTests(unittest.TestCase):
         )
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("slurm_atlas.runner.object_store", return_value=objects),
+            patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
         ):
             code = run(
                 {
@@ -405,7 +407,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(catalogue.read()["workspaces"][ws]["head"], head)
 
     def test_successful_script_failed_final_save_returns_persistence_error(self):
-        from slurm_atlas.errors import AtlasError
+        from slurm_atlas.common.errors import AtlasError
 
         objects = MemoryObjects()
         catalogue = Catalogue(objects)
@@ -417,9 +419,9 @@ class RunnerTests(unittest.TestCase):
         catalogue.change(lambda s: s["workspaces"][ws]["policy"].update(final_retry=0))
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("slurm_atlas.runner.object_store", return_value=objects),
+            patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
             patch(
-                "slurm_atlas.workspace.Catalogue.publish",
+                "slurm_atlas.storage.catalogue.Catalogue.publish",
                 side_effect=AtlasError("offline"),
             ),
         ):
@@ -456,7 +458,7 @@ class RunnerTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("slurm_atlas.runner.object_store", return_value=objects),
+            patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
             patch.object(Catalogue, "publish", slow_save),
         ):
             code = run(
@@ -512,7 +514,9 @@ class RunnerTests(unittest.TestCase):
             cancellation = threading.Thread(target=cancel_when_ready, daemon=True)
             cancellation.start()
             try:
-                with patch("slurm_atlas.runner.object_store", return_value=objects):
+                with patch(
+                    "slurm_atlas.jobs.runner.object_store", return_value=objects
+                ):
                     run(
                         {
                             "id": "job",
@@ -557,7 +561,7 @@ class RunnerTests(unittest.TestCase):
         )
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("slurm_atlas.runner.object_store", return_value=objects),
+            patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
         ):
             code = run(
                 {
@@ -583,8 +587,8 @@ class RunnerTests(unittest.TestCase):
         catalogue.change(lambda s: s["workspaces"][ws]["policy"].update(final_retry=0))
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("slurm_atlas.runner.object_store", return_value=objects),
-            patch("slurm_atlas.runner.capture", return_value=({}, ["changing"])),
+            patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
+            patch("slurm_atlas.jobs.runner.capture", return_value=({}, ["changing"])),
             patch.object(Catalogue, "publish") as publish,
         ):
             code = run(
@@ -614,7 +618,7 @@ class RunnerTests(unittest.TestCase):
         start = time.monotonic()
         with (
             tempfile.TemporaryDirectory() as root,
-            patch("slurm_atlas.runner.object_store", return_value=objects),
+            patch("slurm_atlas.jobs.runner.object_store", return_value=objects),
         ):
             code = run(
                 {

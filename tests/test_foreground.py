@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from slurm_atlas.cli import parser, request
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.job_io import LiveOutput, follow
-from slurm_atlas.runner import step
+from slurm_atlas.cli.app import parser, request
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.jobs.io import LiveOutput, follow
+from slurm_atlas.jobs.runner import step
 
 
 class Capture(io.StringIO):
@@ -71,7 +71,7 @@ class ForegroundTests(unittest.TestCase):
     def test_middle_gap_is_recovered_in_order_without_duplicates(self):
         service = service_for(self.terminal(), {"log": b"AABBCC"})
         with patch(
-            "slurm_atlas.job_io.decode_events",
+            "slurm_atlas.jobs.io.decode_events",
             return_value=[event(1, 0, b"AA"), event(3, 4, b"CC")],
         ):
             self.assertEqual(follow(service, "job"), 0)
@@ -107,7 +107,7 @@ class ForegroundTests(unittest.TestCase):
         first.pop("offset")
         later.pop("offset")
         service = service_for(self.terminal(), {"log": b"AABBCC"})
-        with patch("slurm_atlas.job_io.decode_events", return_value=[first, later]):
+        with patch("slurm_atlas.jobs.io.decode_events", return_value=[first, later]):
             follow(service, "job")
         self.assertEqual(self.stdout.buffer.getvalue(), b"AABBCC")
 
@@ -118,7 +118,7 @@ class ForegroundTests(unittest.TestCase):
             event(1, 0, b"out", saved_path="combined"),
             event(3, 3, b"ERR", "stderr", saved_path="combined"),
         ]
-        with patch("slurm_atlas.job_io.decode_events", return_value=events):
+        with patch("slurm_atlas.jobs.io.decode_events", return_value=events):
             follow(service, "job", "combined")
         self.assertEqual(self.stdout.buffer.getvalue(), b"outERR")
         self.assertEqual(self.stderr.buffer.getvalue(), b"")
@@ -145,7 +145,7 @@ class ForegroundTests(unittest.TestCase):
         service = service_for(active)
         service.core.run.return_value.status.state = "COMPLETED"
         service.job.side_effect = [active, finished]
-        with patch("slurm_atlas.job_io.decode_events", return_value=[]):
+        with patch("slurm_atlas.jobs.io.decode_events", return_value=[]):
             follow(service, "job")
         service.core.run.assert_called_once_with("test", "native")
         service.reconcile.assert_called_once_with(only="job")
@@ -169,8 +169,8 @@ class ForegroundTests(unittest.TestCase):
             signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
 
         with (
-            patch("slurm_atlas.job_io.time.sleep", side_effect=sleep),
-            patch("slurm_atlas.job_io.time.monotonic", side_effect=times),
+            patch("slurm_atlas.jobs.io.time.sleep", side_effect=sleep),
+            patch("slurm_atlas.jobs.io.time.monotonic", side_effect=times),
         ):
             if queued or third:
                 with self.assertRaises(KeyboardInterrupt):
@@ -214,8 +214,8 @@ class ForegroundTests(unittest.TestCase):
             service.job.side_effect = [job, {**job, "state": "COMPLETED"}]
 
         with (
-            patch("slurm_atlas.job_io.time.sleep", side_effect=sleep),
-            patch("slurm_atlas.job_io.time.monotonic", side_effect=[0, 2]),
+            patch("slurm_atlas.jobs.io.time.sleep", side_effect=sleep),
+            patch("slurm_atlas.jobs.io.time.monotonic", side_effect=[0, 2]),
         ):
             follow(service, "job")
         service.signal.assert_not_called()
@@ -223,7 +223,7 @@ class ForegroundTests(unittest.TestCase):
     def test_tail_interrupt_does_not_cancel_training(self):
         service = service_for(self.terminal(state="RUNNING", native_id=None))
         with patch(
-            "slurm_atlas.job_io.time.sleep",
+            "slurm_atlas.jobs.io.time.sleep",
             side_effect=lambda _: signal.getsignal(signal.SIGINT)(signal.SIGINT, None),
         ):
             with self.assertRaises(KeyboardInterrupt):
@@ -254,7 +254,7 @@ class ForegroundTests(unittest.TestCase):
         ]
         service = service_for({})
         service.job.side_effect = jobs
-        with patch("slurm_atlas.job_io.time.sleep"):
+        with patch("slurm_atlas.jobs.io.time.sleep"):
             follow(service, "job")
         self.assertEqual(self.stderr.getvalue().count("queued / preparing"), 1)
         self.assertEqual(self.stderr.getvalue().count(": running"), 1)
@@ -275,7 +275,7 @@ class ForegroundTests(unittest.TestCase):
 
     def test_step_validation_errors_are_readable(self):
         with patch(
-            "slurm_atlas.runner.run_step",
+            "slurm_atlas.jobs.runner.run_step",
             side_effect=AtlasError("Parallel steps are deferred"),
         ):
             self.assertEqual(step(["true"]), 2)
@@ -283,5 +283,5 @@ class ForegroundTests(unittest.TestCase):
         self.assertNotIn("Traceback", self.stderr.getvalue())
 
     def test_missing_step_executable_returns_127(self):
-        with patch("slurm_atlas.runner.run_step", side_effect=FileNotFoundError()):
+        with patch("slurm_atlas.jobs.runner.run_step", side_effect=FileNotFoundError()):
             self.assertEqual(step(["missing"]), 127)

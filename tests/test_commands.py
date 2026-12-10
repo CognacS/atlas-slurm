@@ -1,4 +1,3 @@
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -6,14 +5,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from slurm_atlas import config
-from slurm_atlas.cli import dispatch, parser, request
-from slurm_atlas.core import Core
-from slurm_atlas.errors import AtlasError
-from slurm_atlas.resources import resolve
-from slurm_atlas.script import Request
-from slurm_atlas.service import Service
-from slurm_atlas.workspace import Catalogue
+import slurm_atlas.common.config as config
+from slurm_atlas.cli.app import dispatch, parser, request
+from slurm_atlas.backend.core import Core
+from slurm_atlas.common.errors import AtlasError
+from slurm_atlas.jobs.resources import resolve
+from slurm_atlas.jobs.script import Request
+from slurm_atlas.jobs.service import Service
 from test_core import MemoryObjects
 
 
@@ -62,7 +60,7 @@ class CommandTests(unittest.TestCase):
             Path(".atlas/config.json"),
         )
         self.monitoring = patch(
-            "slurm_atlas.queue_monitoring.observe_queue",
+            "slurm_atlas.jobs.queue_monitoring.observe_queue",
             return_value={"jobs": [], "unidentified": [], "warnings": []},
         )
         self.monitoring.start()
@@ -139,7 +137,7 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(self.s.catalogue.read()["writers"])
 
     def test_interactive_help_and_bad_command_do_not_close_shell(self):
-        from slurm_atlas.cli import main
+        from slurm_atlas.cli.app import main
 
         with (
             patch("builtins.input", side_effect=["help", "unknown", "quit"]),
@@ -149,7 +147,7 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(main([]), 0)
 
     def test_cancel_keeps_writer_until_native_termination(self):
-        from slurm_atlas.script import Request
+        from slurm_atlas.jobs.script import Request
 
         key = self.s.submit(Request(), argv=["true"])
         writer, _ = self.s.catalogue.begin(self.ws, key)
@@ -164,7 +162,7 @@ class CommandTests(unittest.TestCase):
         stop.assert_called_once_with("test", "native")
 
     def test_reconcile_preserves_already_saved_outcome(self):
-        from slurm_atlas.store import encoded
+        from slurm_atlas.storage.store import encoded
 
         key = self.s.submit(Request(), argv=["true"])
         saved = {"state": "COMPLETED", "exit_code": 0, "persistence": "SAVED"}
@@ -214,7 +212,9 @@ class CommandTests(unittest.TestCase):
                 raise OSError("simulated installation failure")
             return replace(source, target)
 
-        with patch("slurm_atlas.file_commands.os.replace", side_effect=fail_install):
+        with patch(
+            "slurm_atlas.storage.file_commands.os.replace", side_effect=fail_install
+        ):
             with self.assertRaises(OSError):
                 self.command(
                     "file", "download", "remote", "destination", "--force", "-r"
@@ -251,7 +251,7 @@ class CommandTests(unittest.TestCase):
         }
         with (
             patch.object(Service, "jobs", return_value=jobs),
-            patch("slurm_atlas.file_commands.follow") as follow,
+            patch("slurm_atlas.storage.file_commands.follow") as follow,
         ):
             self.command("file", "tail", "-f", "new.log")
         follow.assert_called_once()
@@ -310,7 +310,7 @@ class CommandTests(unittest.TestCase):
 
     def test_queue_cache_avoids_project_requests_on_second_invocation(self):
         from digitalhub.utils.exceptions import ForbiddenError
-        from slurm_atlas.permissions import DeniedProjects
+        from slurm_atlas.backend.permissions import DeniedProjects
 
         projects = [
             SimpleNamespace(metadata=SimpleNamespace(name=name))
@@ -345,7 +345,7 @@ class CommandTests(unittest.TestCase):
         )
 
     def test_refresh_access_rechecks_and_forgets_granted_project(self):
-        from slurm_atlas.permissions import DeniedProjects
+        from slurm_atlas.backend.permissions import DeniedProjects
 
         cache = DeniedProjects("account", Path(self.temp.name) / "cache")
         cache.remember("test")
@@ -368,7 +368,7 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(self.command("squeue")["jobs"][0]["id"], "newly-visible")
 
     def test_network_failure_is_not_saved_as_permission_denial(self):
-        from slurm_atlas.permissions import DeniedProjects
+        from slurm_atlas.backend.permissions import DeniedProjects
 
         cache = DeniedProjects("account", Path(self.temp.name) / "cache")
         with (
@@ -384,11 +384,11 @@ class CommandTests(unittest.TestCase):
     def test_empty_queue_is_header_only_and_permission_skips_are_quiet(self):
         import io
         from digitalhub.utils.exceptions import ForbiddenError
-        from slurm_atlas.cli import main
+        from slurm_atlas.cli.app import main
 
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch("slurm_atlas.core.Core", return_value=self.core),
+            patch("slurm_atlas.backend.core.Core", return_value=self.core),
             patch.object(self.core, "runs", side_effect=ForbiddenError("denied")),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
@@ -402,7 +402,7 @@ class CommandTests(unittest.TestCase):
 
     def test_empty_queue_without_header_is_empty(self):
         import io
-        from slurm_atlas.cli import main
+        from slurm_atlas.cli.app import main
 
         for arguments, expected in [
             (["squeue", "--noheader"], ""),
@@ -410,7 +410,7 @@ class CommandTests(unittest.TestCase):
         ]:
             out, err = io.StringIO(), io.StringIO()
             with (
-                patch("slurm_atlas.core.Core", return_value=self.core),
+                patch("slurm_atlas.backend.core.Core", return_value=self.core),
                 patch("sys.stdout", out),
                 patch("sys.stderr", err),
             ):
@@ -520,7 +520,7 @@ class SDKBoundaryTests(unittest.TestCase):
     def test_empty_http_params_are_a_mapping_not_none(self):
         # SDK0.16 rejects None before making a request.
         try:
-            from digitalhub.stores.client.http.request import BackendReq
+            from digitalhub.stores.client.http.request import BackendReq  # noqa: F401 - SDK availability check
         except ImportError:
             self.skipTest("SDK not installed")
         core = Core.__new__(Core)
