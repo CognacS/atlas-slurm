@@ -1,0 +1,25 @@
+# Legacy installer-based host recipe, retained for reference.
+# Inactive: normal host preparation uses Dockerfile.host.
+FROM ATLAS_BASE_IMAGE
+USER 0
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server curl ca-certificates git libstdc++6 && rm -rf /var/lib/apt/lists/* && rm -f /etc/ssh/ssh_host_*
+# Password authentication is disabled by sshd. An invalid, unlocked hash also
+# permits key authentication when the base image supplied a locked UID 1000.
+RUN if id atlas >/dev/null 2>&1; then test "$(id -u atlas)" = 1000; elif getent passwd 1000 >/dev/null; then usermod --login atlas --home /home/atlas --shell /bin/bash "$(getent passwd 1000 | cut -d: -f1)"; else useradd --uid 1000 --create-home --shell /bin/bash --password x atlas; fi && usermod --password x atlas && mkdir -p /home/atlas /workspace /run/sshd && chown 1000:1000 /home/atlas /workspace
+RUN test -x /opt/atlas-runtime/bin/python || python3 -m venv /opt/atlas-runtime
+# Package-manager downloads are pinned, checked and cached independently of CLI code.
+COPY src/slurm_atlas/templates/install-host-tools-legacy.sh /tmp/install-host-tools.sh
+RUN bash /tmp/install-host-tools.sh && rm /tmp/install-host-tools.sh
+COPY pyproject.toml LICENSE /tmp/slurm-atlas/
+COPY src /tmp/slurm-atlas/src
+RUN /opt/atlas-runtime/bin/pip install --no-cache-dir /tmp/slurm-atlas && rm -rf /tmp/slurm-atlas
+ENV HOME=/home/atlas
+ENV DH_CONFIG=/home/atlas/.dhcore.ini
+ENV DOTENV_WRITE=false
+# Atlas supplies the host driver and nvidia-smi to GPU allocations. Utility is
+# needed for nvidia-smi/NVML; compute is needed for CUDA. Never install a second
+# kernel driver inside this image.
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
+USER 1000:1000
+WORKDIR /workspace
+EXPOSE 2222

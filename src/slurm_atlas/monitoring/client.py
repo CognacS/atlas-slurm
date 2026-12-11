@@ -157,7 +157,7 @@ def capture_cookies(base, timeout, *, count=1, diagnostics=True):
                             print(
                                 "Warning: Grafana cookie lacks Secure; HTTP is blocked and the HTTP-client copy is Secure."
                                 if diagnostics
-                                else "Warning: Grafana's cookie needs extra transport protection. See docs/security.md.",
+                                else "Warning: Grafana's cookie needs extra transport protection. See docs/reference/security.md.",
                                 flush=True,
                             )
                         if value in values:

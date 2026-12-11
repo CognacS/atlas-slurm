@@ -863,7 +863,7 @@ def host_command(args, core, choices):
             "storage": "Use --session-volume SIZE for workflow-held RWX with S3 backup, or --claim for independent RWX storage",
             "transport": "Uses the SDK-configured authenticated HTTPS/WebSocket proxy; direct routes remain optional",
             "runtime_login": "Core credentials are provided by Atlas; Grafana monitoring is a separate login",
-            "instructions": "docs/remote-host.md",
+            "instructions": "docs/guides/remote-host.md",
         }
     if args.action == "list":
         return [

@@ -90,12 +90,57 @@ def unpack(archive_path, destination):
     return destination / "entry"
 
 
-def snapshot(source, destination, recursive):
+def snapshot(source, destination, recursive, *, root=None):
     source = Path(source).absolute()
-    if stat.S_ISDIR(source.lstat().st_mode) and not recursive:
-        raise AtlasError("Directory transfer requires -r/--recursive")
-    with parent_descriptor(source.parent, source.name) as (parent, name):
+    # Remote reads must stay rooted at the workspace even if a parent is
+    # replaced by a symlink after path validation. Local operands keep their
+    # existing behavior, including a user-selected parent outside the workspace.
+    root = source.parent if root is None else Path(root).absolute()
+    relative = source.relative_to(root).as_posix()
+    with parent_descriptor(root, relative) as (parent, name):
+        if (
+            stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
+            and not recursive
+        ):
+            raise AtlasError("Directory transfer requires -r/--recursive")
         stage_entry(parent, name, destination)
+
+
+def remote_path(root, value, host):
+    """Translate only the recorded managed home alias; never follow its link."""
+    from slurm_atlas.hosts.user_home import location
+
+    home, workspace = host.get("home_path"), host.get("workspace_path")
+    if not home or not workspace:
+        return normalize(root, value, ".")
+    try:
+        alias = PurePosixPath(home).relative_to(PurePosixPath(workspace))
+    except ValueError:
+        raise AtlasError("Managed home must be inside its workspace") from None
+    if not alias.parts or ".." in alias.parts:
+        raise AtlasError("Invalid managed home alias")
+    canonical = Path(location(root, host["owner"]))
+    canonical_name = canonical.relative_to(root).as_posix()
+    path = PurePosixPath(value)
+    parts = path.parts[1:] if path.is_absolute() else path.parts
+    if alias.as_posix() == canonical_name or parts[: len(alias.parts)] != alias.parts:
+        return normalize(root, value, ".")
+    normalize(root, alias.as_posix(), ".")
+    try:
+        with parent_descriptor(root, alias.as_posix()) as (parent, leaf):
+            target = os.readlink(leaf, dir_fd=parent)
+    except OSError:
+        raise AtlasError(
+            "Managed home alias is no longer a valid symbolic link"
+        ) from None
+    expected = os.path.relpath(canonical, Path(root) / alias.parent)
+    if target != expected:
+        raise AtlasError(
+            "Managed home alias does not match this account's workspace home"
+        )
+    # Operate on the independently derived canonical path. Following the alias
+    # would let a concurrent link replacement redirect the transfer.
+    return normalize(root, "/".join((canonical_name, *parts[len(alias.parts) :])), ".")
 
 
 def remote(request):
@@ -139,12 +184,12 @@ def remote(request):
     if action == "prepare":
         folder.mkdir(mode=0o700)
         if request["direction"] == "download":
-            source = normalize(root, request["source"], ".")
+            source = remote_path(root, request["source"], host)
             if source == ".":
                 raise AtlasError(
                     "Select a file or subdirectory, not the workspace identity root"
                 )
-            snapshot(root / source, folder / "entry", request["recursive"])
+            snapshot(root / source, folder / "entry", request["recursive"], root=root)
             pack(folder / "entry", archive)
         return {"archive": str(archive)}
     if action == "commit":
@@ -166,7 +211,7 @@ def remote(request):
 
         service.catalogue.change(claim)
         try:
-            target = normalize(root, request["destination"], ".")
+            target = remote_path(root, request["destination"], host)
             if target == ".":
                 raise AtlasError("Cannot replace the workspace root")
             extracted = folder / "extracted"

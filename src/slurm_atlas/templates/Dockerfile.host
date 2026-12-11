@@ -6,7 +6,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
 # permits key authentication when the base image supplied a locked UID 1000.
 RUN if id atlas >/dev/null 2>&1; then test "$(id -u atlas)" = 1000; elif getent passwd 1000 >/dev/null; then usermod --login atlas --home /home/atlas --shell /bin/bash "$(getent passwd 1000 | cut -d: -f1)"; else useradd --uid 1000 --create-home --shell /bin/bash --password x atlas; fi && usermod --password x atlas && mkdir -p /home/atlas /workspace /run/sshd && chown 1000:1000 /home/atlas /workspace
 RUN test -x /opt/atlas-runtime/bin/python || python3 -m venv /opt/atlas-runtime
-# Package-manager downloads are pinned, checked and cached independently of CLI code.
+# Reuse Miniforge 26.9.4-2 (Ubuntu 24.04, linux/amd64), retaining the CUDA base.
+# External-image COPY avoids downloading and running the Miniforge installer.
+# Match the installer: reject an existing prefix rather than merge environments.
+RUN if [ -e /opt/conda ] || [ -L /opt/conda ]; then echo "Host base already contains /opt/conda; refusing to merge Conda installations" >&2; exit 1; fi
+COPY --from=quay.io/condaforge/miniforge3@sha256:69d0e49dbf7aacfe57b47e3b5c1b9ce23e89e5767c4988cd518d63d0b94c5d07 /opt/conda /opt/conda
+# Remaining tooling is pinned and cached independently of CLI code.
 COPY src/slurm_atlas/templates/install-host-tools.sh /tmp/install-host-tools.sh
 RUN bash /tmp/install-host-tools.sh && rm /tmp/install-host-tools.sh
 COPY pyproject.toml LICENSE /tmp/slurm-atlas/

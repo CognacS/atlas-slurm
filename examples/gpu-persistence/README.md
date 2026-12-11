@@ -1,20 +1,33 @@
-# GPU information persistence test
+# GPU file persistence example
 
-`write.sbatch` requests one GPU, allocates a small CUDA tensor, and writes device and driver information into `gpu-info.json` in the workspace. `read.sbatch` runs separately with CPU resources, reads the saved file, and writes `readback.json` containing the writer/reader IDs and the file's SHA-256 digest.
+`write.sbatch` requests one GPU, runs a small CUDA tensor calculation and writes
+`gpu-info.json` into the workspace. A separate CPU job, `read.sbatch`, reads it
+and writes `readback.json` with the file hash and writer/reader IDs.
 
-Use the same selected image and workspace for both submissions:
+Use the same image and workspace for both submissions. From this local directory,
+open `atlas`, then run:
 
-```sh
-atlas init YOUR_TEST_PROJECT
-atlas build --template cuda -t gpu-persistence .
-atlas sbatch write.sbatch
-# Wait for COMPLETED with persistence SAVED in scontrol/sacct before continuing.
-atlas file cat gpu-info.json
-atlas sbatch read.sbatch
-# Wait for the second job to finish.
-atlas file cat readback.json
+```text
+init
+build --template cuda -t gpu-persistence .
+sbatch write.sbatch
 ```
 
-Run from this directory or pass absolute script paths. The two job IDs must differ, and the reader's digest must match the writer's file. The reader needs no GPU. Scripts use standard Slurm directives; `srun` inside each script shares the batch allocation.
+Wait for completion and a successful save, using `sacct` or `scontrol`. Then:
 
-The GPU pool may queue the writer. These files are a reproducible test, not a claim that GPU capacity is currently free. Test results are recorded separately under `docs/` when completed.
+```text
+file cat gpu-info.json
+sbatch read.sbatch
+```
+
+After the reader finishes, inspect `file cat readback.json`. These `file` reads
+are compatibility utilities for artifact-only workspaces; see
+[deprecated file utilities](../../docs/reference/file-navigation.md).
+
+The writer and reader IDs must differ, and the saved hash must match. The reader
+needs no GPU. In a shared-host workflow, place the scripts on the host, submit
+with bare `sbatch`, and inspect the same files using native shell tools.
+
+Scripts use standard Slurm directives. Select a GPU model compatible with the
+CUDA/PyTorch image; the pool may queue the writer. `srun` inside each script uses
+the existing batch allocation.

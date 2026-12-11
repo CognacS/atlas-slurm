@@ -234,6 +234,31 @@ class EnvironmentTests(unittest.TestCase):
             with self.assertRaises(AtlasError):
                 inputs(bad)
 
+    def test_host_recipe_validates_and_miniforge_pin_invalidates_cache(self):
+        from slurm_atlas.backend.build import validate
+
+        text, _, fingerprint = inputs()
+        validate(text)
+        validate(inputs("registry/custom@sha256:abc")[0])
+        self.assertNotIn("host-legacy", text)
+        self.assertNotIn("install-host-tools-legacy.sh", text)
+        # Changing the copied image must invalidate the cached host, even when
+        # the CUDA base and the Atlas Python dependencies remain unchanged.
+        with tempfile.TemporaryDirectory() as temporary:
+            package = Path(temporary)
+            templates = package / "templates"
+            templates.mkdir()
+            source = Path(__file__).parents[1] / "src/slurm_atlas/templates"
+            host = (source / "Dockerfile.host").read_text()
+            self.assertIn("COPY --from=quay.io/condaforge/miniforge3@sha256:", host)
+            changed = host.replace("miniforge3@sha256:", "miniforge3-updated@sha256:")
+            (templates / "Dockerfile.host").write_text(changed)
+            (templates / "Dockerfile.host-base").write_text(
+                (source / "Dockerfile.host-base").read_text()
+            )
+            with patch("slurm_atlas.hosts.environment.files", return_value=package):
+                self.assertNotEqual(inputs()[2], fingerprint)
+
     def test_stale_editable_metadata_fails_before_building_an_incomplete_image(self):
         with (
             patch(

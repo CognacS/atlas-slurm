@@ -1,20 +1,16 @@
 #!/bin/bash
 # Install host tooling in separate prefixes; never modify Atlas's runtime env.
-# Linux amd64 is checked by Dockerfile.host before this script runs.
+# The pinned Miniforge image targets Linux amd64, as does the default CUDA base.
 set -euo pipefail
 
-miniforge_version=26.9.4-2
-miniforge_sha256=bbaf16b3897da24c4be50315934ba74848f617b4495982841d6a0a60e0edbbdf
 micromamba_version=2.10.0-0
 micromamba_sha256=701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd
 
-curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-    "https://github.com/conda-forge/miniforge/releases/download/${miniforge_version}/Miniforge3-${miniforge_version}-Linux-x86_64.sh" \
-    --output /tmp/miniforge.sh
-printf '%s  %s\n' "$miniforge_sha256" /tmp/miniforge.sh | sha256sum --check
-bash /tmp/miniforge.sh -b -p /opt/conda
-rm /tmp/miniforge.sh
-/opt/conda/bin/conda clean --all --yes
+# Dockerfile.host supplies /opt/conda from the pinned Miniforge image.
+# Fail during the build if its binaries cannot run on the chosen base image.
+/opt/conda/bin/conda --version
+/opt/conda/bin/mamba --version
+/opt/conda/bin/python -c "import ssl, sqlite3, ctypes"
 
 # Expose the manager commands without putting Conda's base Python ahead of the
 # image's Python. Interactive shells source conda.sh without activating base.

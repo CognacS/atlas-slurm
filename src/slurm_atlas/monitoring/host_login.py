@@ -221,7 +221,7 @@ def login(args, core, progress=None):
                     local_client = client
         except ImportError:
             raise AtlasError(
-                "Login dependencies are missing; reinstall slurm-atlas in its dedicated environment. See docs/installation.md"
+                "Login dependencies are missing; reinstall slurm-atlas in its dedicated environment. See docs/guides/installation.md"
             ) from None
         if local_missing:
             # Keep all storage, account binding, rotation and locking in the

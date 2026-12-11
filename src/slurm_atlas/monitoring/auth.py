@@ -49,7 +49,7 @@ def secure_backend():
     raise AtlasError(
         "No supported OS credential store is available. Configure keyring/Secret Service "
         "or explicitly choose atlas login --storage plaintext on a trusted POSIX machine. "
-        "No credential was saved. See docs/authentication.md."
+        "No credential was saved. See docs/guides/authentication.md."
     )
 
 
@@ -321,7 +321,7 @@ def monitoring_session(
                             )
                     except ImportError:
                         raise AtlasError(
-                            "Login dependencies are missing; reinstall slurm-atlas in its dedicated environment. See docs/installation.md"
+                            "Login dependencies are missing; reinstall slurm-atlas in its dedicated environment. See docs/guides/installation.md"
                         ) from None
                     client = MonitoringSession(identity["monitoring_origin"], cookie)
                     grafana_id = check_identity(client, identity)
@@ -376,7 +376,7 @@ def login_command(args, core, progress=None):
         executable = shutil.which("dhcli")
         if not executable:
             raise AtlasError(
-                "Core login required. Install the official DigitalHub CLI and authenticate the current SDK profile; the Python SDK has no browser-login API. See docs/authentication.md"
+                "Core login required. Install the official DigitalHub CLI and authenticate the current SDK profile; the Python SDK has no browser-login API. See docs/guides/authentication.md"
             ) from None
         profile = core.dh.get_current_profile()
         expected_endpoint = origin(

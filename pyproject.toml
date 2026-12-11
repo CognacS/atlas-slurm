@@ -28,7 +28,7 @@ monitoring = []
 
 [project.urls]
 Repository = "https://github.com/CognacS/atlas-slurm"
-Documentation = "https://github.com/CognacS/atlas-slurm/blob/master/docs/installation.md"
+Documentation = "https://github.com/CognacS/atlas-slurm/blob/master/docs/README.md"
 Changelog = "https://github.com/CognacS/atlas-slurm/blob/master/CHANGELOG.md"
 
 [project.scripts]

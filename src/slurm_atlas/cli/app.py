@@ -92,7 +92,7 @@ def parser():
     p = argparse.ArgumentParser(
         prog="atlas",
         description="Slurm-style jobs and durable Atlas workspaces",
-        epilog="Getting started: run atlas login first. Security guidance: docs/security.md in the source repository.",
+        epilog="Getting started: run atlas login first. Security guidance: docs/reference/security.md in the source repository.",
     )
     from importlib.metadata import version
 
@@ -855,7 +855,7 @@ def main(argv=None):
                 core = Core()
             except ClientError:
                 raise AtlasError(
-                    "Configure the Core SDK endpoint/profile first; see docs/authentication.md"
+                    "Configure the Core SDK endpoint/profile first; see docs/guides/authentication.md"
                 ) from None
             from slurm_atlas.cli.auth_display import LoginDisplay
 

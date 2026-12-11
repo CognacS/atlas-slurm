@@ -126,5 +126,11 @@ class DeterministicBundleTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(control_archive())) as full:
             self.assertIn("slurm_atlas/backend/build.py", full.namelist())
             self.assertIn("slurm_atlas/templates/Dockerfile.host", full.namelist())
+            self.assertIn(
+                "slurm_atlas/templates/Dockerfile.host-legacy", full.namelist()
+            )
+            self.assertIn(
+                "slurm_atlas/templates/install-host-tools-legacy.sh", full.namelist()
+            )
         with zipfile.ZipFile(io.BytesIO(runtime_archive())) as runtime:
             self.assertNotIn("slurm_atlas/backend/build.py", runtime.namelist())

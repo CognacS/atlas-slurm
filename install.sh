@@ -78,7 +78,7 @@ tool_python=$tool_root/slurm-atlas/bin/python
 [ -x "$tool_python" ] || fail 'The source did not install the slurm-atlas tool environment.'
 if [ "$browser" = yes ]; then
     printf 'Installing Chromium for browser login...\n'
-    "$tool_python" -m playwright install --no-shell chromium || fail 'Chromium installation failed. Rerun this installer; on Linux, see the browser-library instructions in docs/installation.md.'
+    "$tool_python" -m playwright install --no-shell chromium || fail 'Chromium installation failed. Rerun this installer; on Linux, see the browser-library instructions in docs/guides/installation.md.'
 fi
 "$tool_bin/atlas" --version
 if [ "$update_path" = yes ]; then

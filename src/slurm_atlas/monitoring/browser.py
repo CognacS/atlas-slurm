@@ -34,5 +34,5 @@ def ensure_chromium(browser_type):
     if result.returncode or not executable.is_file():
         raise AtlasError(
             "Chromium installation failed; check the download output and rerun atlas login. "
-            "Linux browser-library setup is described in docs/installation.md"
+            "Linux browser-library setup is described in docs/guides/installation.md"
         )

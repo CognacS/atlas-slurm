@@ -1,3 +1,3 @@
-prune docs
 include install.sh CHANGELOG.md
-include docs/installation.md docs/authentication.md docs/security.md docs/remote-host.md
+recursive-include docs *.md
+recursive-include examples *.md *.sbatch *.yaml Dockerfile*

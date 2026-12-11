@@ -3,6 +3,9 @@
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=8G
 #SBATCH --gres=gpu:1
+# To select a GPU model, replace the GPU directive above with:
+#   #SBATCH --gres=gpu:a40:1
+# Choose a model shown by sinfo; a40 is an example, not a required default.
 #SBATCH --time=00:10:00
 #SBATCH --output=gpu-%j.out
 
