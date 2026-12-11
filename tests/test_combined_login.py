@@ -45,7 +45,9 @@ class CaptureTests(unittest.TestCase):
         browser = Mock()
         browser.new_context.return_value = context
         engine = SimpleNamespace(
-            chromium=SimpleNamespace(launch=Mock(return_value=browser))
+            chromium=SimpleNamespace(
+                executable_path=__file__, launch=Mock(return_value=browser)
+            )
         )
         fake = SimpleNamespace(sync_playwright=lambda: nullcontext(engine))
         return fake, browser, context, engine

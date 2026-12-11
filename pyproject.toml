@@ -16,11 +16,20 @@ dependencies = [
     "prompt-toolkit>=3.0.48,<4",
     "platformdirs>=4,<5",
     "websockets==15.0.1",
+    "playwright>=1.49,<2",
+    "keyring>=25.6,<26",
+    "filelock>=3.16,<4",
 ]
 
 [project.optional-dependencies]
 dev = ["ruff==0.9.9"]
-monitoring = ["playwright>=1.49,<2", "keyring>=25.6,<26", "filelock>=3.16,<4"]
+# Compatibility for existing installation instructions; login support is now standard.
+monitoring = []
+
+[project.urls]
+Repository = "https://github.com/CognacS/atlas-slurm"
+Documentation = "https://github.com/CognacS/atlas-slurm/blob/master/docs/installation.md"
+Changelog = "https://github.com/CognacS/atlas-slurm/blob/master/CHANGELOG.md"
 
 [project.scripts]
 atlas = "slurm_atlas.cli:main"

@@ -11,7 +11,7 @@ Promoted above the installer on 2026-12-10. Implement the confirmed scope in
 where commands are deprecated and validating changes in tested stages. The
 installer follows this work; no package publication is authorized implicitly.
 
-## Next priority — installer and distribution (F-016)
+## Installer and distribution (F-016) — released in v0.1.0
 
 Originally promoted to first priority on 2026-12-10; it now follows the approved
 simplification implementation. Pause the Getting
@@ -25,7 +25,14 @@ activation for normal use. Cover updates and removal. Reuse an established tool
 installer rather than maintaining separate dependency-management implementations.
 Internet release/source location, native Windows versus WSL support, desktop
 SSH integration and first-login prerequisites still need decisions and testing.
-No installer implementation or package publication has been approved yet.
+The user approved implementation on 2026-12-10. Version 0.1.0 now has an isolated
+uv-based checkout/wheel installer, default login dependencies, browser setup,
+`atlas --version`, updates and removal. On 2026-12-11, direct version-tagged GitHub
+installation became the recommended route, with missing Chromium downloaded
+lazily by interactive login. See [installation](installation.md).
+On 2026-12-11, the user approved publishing v0.1.0 through GitHub with wheel,
+source archive, installer and checksums. Repository access is required. Native
+Windows integration, PyPI publication and release automation remain deferred.
 
 ## Discussion agenda — 2026-12-10
 

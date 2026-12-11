@@ -189,6 +189,16 @@ class ControlTests(unittest.TestCase):
             cached = run()
             self.assertEqual(cached.returncode, 0, cached.stderr)
             self.assertEqual(json.loads(cached.stdout), json.loads(installed.stdout))
+            # Moving desktop login extras into default dependencies must not
+            # require rebuilding an otherwise compatible running host.
+            payload["requirements"].extend(
+                ["playwright>=1.49,<2", "keyring>=25.6,<26", "filelock>=3.16,<4"]
+            )
+            self.assertEqual(run().returncode, 0)
+            payload["requirements"].append("digitalhub==999.0")
+            incompatible = run()
+            self.assertNotEqual(incompatible.returncode, 0)
+            self.assertIn("Host dependencies differ", incompatible.stdout.decode())
             self.assertEqual(
                 len(list((root / ".local/lib/slurm-atlas-control").iterdir())), 1
             )

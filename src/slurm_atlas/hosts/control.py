@@ -59,8 +59,15 @@ if not folder.is_dir():
 # Source-only updates must not silently run against a different dependency
 # contract. Environment changes require an explicit host image replacement.
 from importlib import metadata
-installed = sorted(r for r in metadata.requires('slurm-atlas') or [] if 'extra ==' not in r)
-if installed != payload.get('requirements'):
+def compute_requirements(requirements):
+    import re
+    # Desktop browser/vault dependencies moved from extras to defaults in 0.1.
+    # They do not change the host's compute/control dependency contract.
+    desktop = {'playwright', 'keyring', 'filelock'}
+    return sorted(r for r in requirements if 'extra ==' not in r
+                  and re.match(r'[A-Za-z0-9_.-]+', r).group().lower() not in desktop)
+installed = compute_requirements(metadata.requires('slurm-atlas') or [])
+if installed != compute_requirements(payload.get('requirements') or []):
     print(json.dumps({'error': 'Host dependencies differ; explicitly replace the host environment before updating its CLI'}))
     raise SystemExit(1)
 sys.path.insert(0, str(folder))

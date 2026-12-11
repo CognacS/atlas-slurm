@@ -6,19 +6,20 @@
 
 Run **`atlas login` first**, before using Atlas commands. Configure the SDK endpoint/profile and required network access first. Valid sessions are reused; you do not repeat login before every command. Help, login and logout remain accessible without a session.
 
-From the repository, activate a dedicated environment and install authentication support:
+Login dependencies are included in a normal installation. From a checkout:
 
 ```sh
-source .venv/bin/activate
-python -m pip install -e '.[monitoring]'
-python -m playwright install --no-shell chromium
+sh install.sh
 atlas login
 atlas login --status
 ```
 
-For an installed distribution, use `python -m pip install 'slurm-atlas[monitoring]'` from your configured package source; public distribution is still deferred. Windows users activate their environment using its `Scripts` activation command. The package does not assume macOS. Chromium is a separate Playwright-managed browser download.
+Chromium is installed automatically in Playwright's browser cache when a new
+interactive Grafana login needs it. The checkout installer can also prefetch it.
+Python dependencies remain in an isolated tool environment. No environment activation is needed. See [installation](installation.md) for platform prerequisites and
+manual/development installation. Distribution uses GitHub releases; PyPI publication is deferred.
 
-The prepared checkout already includes these dependencies and Chromium. Run `atlas login` in a terminal and complete FBK sign-in/MFA in the isolated browser. The browser closes before direct API checks. Repeating login reuses a valid saved session; `--status` and `--no-browser` never launch a browser. Status validates the connection rather than merely checking whether a credential exists locally.
+Run `atlas login` in a terminal and complete FBK sign-in/MFA in the isolated browser. The browser closes before direct API checks. Repeating login reuses a valid saved session; `--status` and `--no-browser` never launch a browser. Status validates the connection rather than merely checking whether a credential exists locally.
 
 ```sh
 atlas login --status --json
@@ -27,6 +28,21 @@ atlas logout
 ```
 
 `logout` removes all Grafana credentials managed by this CLI on this machine, without requiring Core connectivity. It does not revoke server-side sessions, sign out FBK in other browsers, or remove SDK credentials. Provider logout/revocation is necessary for suspected compromise. Local deletion is not secure physical erasure.
+
+## Automatic browser setup
+
+A normal GitHub package installation includes Playwright. Before opening the
+isolated login window, Atlas checks for the Chromium executable expected by the
+installed Playwright version. If missing, it runs that environment's Playwright
+installer once, downloading Chromium and required browser assets to the user
+cache. Progress goes to stderr, preserving JSON output. Updates to Playwright
+may require a new compatible browser build.
+
+No download occurs for a valid saved session, `login --status`, `--no-browser`,
+or remote-host monitoring that uses the existing host agent. Download failure
+stops login with retry instructions; no credential is saved. The CLI does not
+install Linux system libraries or use sudo. Graphical login still requires a
+working display and the [platform prerequisites](installation.md#platforms-and-prerequisites).
 
 ## Core login reuse
 

@@ -110,7 +110,10 @@ def capture_cookies(base, timeout, *, count=1, diagnostics=True):
         raise AtlasError("Disable browser debug logging before the login proof")
     from playwright.sync_api import sync_playwright
 
+    from slurm_atlas.monitoring.browser import ensure_chromium
+
     with sync_playwright() as playwright:
+        ensure_chromium(playwright.chromium)
         browser = playwright.chromium.launch(headless=False, chromium_sandbox=True)
         try:
             # A non-persistent context never loads the user's normal browser.

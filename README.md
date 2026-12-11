@@ -47,30 +47,26 @@ Read [security considerations](docs/security.md) for authentication/session thef
 
 ## Install and connect
 
-Use a dedicated Python environment so dependencies do not go into Conda base or system Python. A Python 3.11 environment is already installed at `.venv` for this checkout. From this repository's root:
+Version **0.1.0** includes login and monitoring support by default. Install
+directly from its fixed GitHub release tag using uv and Git on Linux, macOS,
+or Windows through WSL:
 
 ```sh
-. .venv/bin/activate
-atlas --help
+uv tool install --managed-python --python 3.11 'git+https://github.com/CognacS/atlas-slurm.git@v0.1.0'
+atlas --version
 atlas login
+atlas init
 atlas
 ```
 
-For a **new checkout**, create and activate an environment before installing:
+No checkout, Conda environment or Python activation is needed. The first login
+that needs a browser automatically downloads Chromium if missing; later logins
+reuse it and valid saved sessions. GitHub access to the repository is required.
 
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e '.[monitoring]'
-python -m playwright install --no-shell chromium
-atlas --help
-```
-
-Use a supported interpreter for `python3`: Python 3.11 is tested and recommended; dependencies declare Python 3.10–3.14 compatibility. Check `python -c "import sys; print(sys.prefix)"` after activation: it should point to this checkout's `.venv`, not Conda base.
-
-Installation resolves all runtime dependencies automatically. The editable install picks up Python source changes; restart a running interactive shell after editing code and reinstall after dependency/metadata changes. For development tools and the full authentication test suite, run `python -m pip install -e '.[dev,monitoring]'` **after activating the environment**. The prepared `.venv` already includes them.
-
-A regular installation uses `python -m pip install '.[monitoring]'` inside the chosen dedicated environment. No `PYTHONPATH` setting is needed. See [installation and requirements](docs/installation.md) for updates, uninstalling, wheel installation and deferred internet-distribution options.
+If uv is not installed, see [installation](docs/installation.md) or run
+`sh install.sh` from this checkout for setup including uv and Chromium. That
+installer also supports `update` and `uninstall`. Native Windows SSH support
+remains deferred; use WSL for the complete workflow.
 
 Configure the DigitalHub SDK for your Atlas installation using your existing authenticated SDK profile. This package uses DigitalHub/Core 0.16.0 and the SDK's existing Core and S3 credentials; it does not store credentials in `.atlas`. `atlas login` checks Core and saves a separate Grafana session in an OS credential store; see [authentication setup](docs/authentication.md). For the FBK deployment, connect to the FBK network/VPN with internal DNS before contacting Core. Your account needs project access, container builds, job submission and artifact/S3 read/write access. `atlas sinfo` is a useful connection check.
 
@@ -256,7 +252,7 @@ Intervals are seconds. Restore creates a new workspace by default and restores f
 From this directory, install the development checks and run:
 
 ```sh
-python -m pip install -e '.[dev,monitoring]'
+python -m pip install -e '.[dev]'
 python -m unittest discover -s tests -q
 ruff check src
 ruff format --check src tests

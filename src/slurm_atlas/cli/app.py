@@ -94,6 +94,11 @@ def parser():
         description="Slurm-style jobs and durable Atlas workspaces",
         epilog="Getting started: run atlas login first. Security guidance: docs/security.md in the source repository.",
     )
+    from importlib.metadata import version
+
+    p.add_argument(
+        "--version", action="version", version="atlas " + version("slurm-atlas")
+    )
     p.add_argument("--json", action="store_true")
     p.add_argument("--project")
     p.add_argument("--image")

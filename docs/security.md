@@ -8,6 +8,24 @@ Use the CLI from a trusted local machine, Python environment and source checkout
 
 Treat downloaded scripts, Dockerfiles, packages, models and checkpoint files as untrusted until reviewed. A Slurm script executes arbitrary shell commands; a Dockerfile executes build instructions; unsafe model/checkpoint deserialization can execute code in the job. CLI syntax validation does not make those programs safe.
 
+## Installation and updates
+
+The user installer delegates environment management to uv and browser downloads
+to Playwright. Interactive login can download a missing compatible Chromium
+build; saved-session checks do not install a browser. The checkout installer
+downloads an official versioned uv installer over HTTPS when
+uv is absent. This trusts the upstream download endpoints and their release
+infrastructure; it is not an independent signature verification system. Review
+source/release provenance before installing. Never run this installer with sudo.
+
+Atlas is installed as an isolated user tool. The installer does not forcibly
+replace unrelated executables, but PATH ordering can still select a different
+`atlas` from an active environment. It may update shell profiles through
+`uv tool update-shell`; use `--no-path` to prevent that. Chromium and OS credential
+stores have their own storage/lifetime outside the Python tool environment.
+Uninstalling does not revoke sessions, remove SDK credentials or SSH identities,
+or stop remote resources. See [installation](installation.md).
+
 ## Authentication and credentials
 
 ### Existing Core/SDK authentication

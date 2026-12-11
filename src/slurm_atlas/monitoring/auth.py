@@ -62,7 +62,7 @@ class SessionStore:
             from filelock import FileLock
         except ImportError:
             raise AtlasError(
-                "Install authentication support: python -m pip install 'slurm-atlas[monitoring]'"
+                "Login dependencies are missing; reinstall slurm-atlas in its dedicated environment"
             ) from None
         self.scope = scope
         self.root = (
@@ -321,7 +321,7 @@ def monitoring_session(
                             )
                     except ImportError:
                         raise AtlasError(
-                            "Install slurm-atlas[monitoring] and run python -m playwright install --no-shell chromium"
+                            "Login dependencies are missing; reinstall slurm-atlas in its dedicated environment. See docs/installation.md"
                         ) from None
                     client = MonitoringSession(identity["monitoring_origin"], cookie)
                     grafana_id = check_identity(client, identity)
@@ -460,7 +460,7 @@ def logout_command(root=None):
         from filelock import Timeout
     except ImportError:
         raise AtlasError(
-            "Install authentication support: python -m pip install 'slurm-atlas[monitoring]'"
+            "Login dependencies are missing; reinstall slurm-atlas in its dedicated environment"
         ) from None
     root = (
         Path(root)
